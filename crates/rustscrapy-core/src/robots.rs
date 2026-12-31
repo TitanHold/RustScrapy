@@ -303,7 +303,7 @@ mod kani_proofs {
     use super::*;
 
     #[kani::proof]
-    #[kani::unwind(8)]
+    #[kani::unwind(16)]
     fn proof_robots_empty_pattern_behavior() {
         let allow_all = RobotsTxt::allow_all();
         assert!(allow_all.is_allowed("RustScrapy", "/"));
