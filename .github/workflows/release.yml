@@ -24,8 +24,49 @@ permissions:
   contents: read
 
 jobs:
+  guard:
+    name: Check Release Mutability
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - name: Check if target release is already published (immutable)
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG_NAME: ${{ inputs.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ -n "$INPUT_TAG_NAME" ]; then
+              TAG="$INPUT_TAG_NAME"
+            else
+              TAG=""
+            fi
+          else
+            TAG="$REF_NAME"
+          fi
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
+          if [ -n "$TAG" ] && IS_DRAFT_EXISTING="$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq '.isDraft' 2>/dev/null)"; then
+            if [ "$IS_DRAFT_EXISTING" = "false" ]; then
+              echo "::notice::Release '$TAG' is already published and immutable; skipping rebuild and upload."
+              printf 'should_build=false\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          printf 'should_build=true\n' >> "$GITHUB_OUTPUT"
+
   build:
     name: Build (${{ matrix.target }})
+    needs: guard
+    if: needs.guard.outputs.should_build == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
@@ -112,7 +153,8 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs: [guard, build]
+    if: needs.guard.outputs.should_build == 'true' && needs.build.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -167,8 +209,12 @@ jobs:
           IS_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft == false && 'false' || 'true' }}
           IS_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease == true && 'true' || 'false' }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
+          if EXISTING_DRAFT="$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null)"; then
+            if [ "$EXISTING_DRAFT" = "true" ]; then
+              gh release upload "$TAG" dist/* --clobber
+            else
+              echo "::notice::Release '$TAG' is already published and immutable; skipping asset overwrite."
+            fi
           else
             args=(release create "$TAG" dist/* --title "RustScrapy $TAG" --generate-notes)
             if [ "$IS_DRAFT" = "true" ]; then
