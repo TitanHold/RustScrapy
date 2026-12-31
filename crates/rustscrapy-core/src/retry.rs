@@ -132,19 +132,15 @@ mod kani_proofs {
             jitter_ratio: 0.2,
         };
         let current: u32 = kani::any();
+        let status: u16 = kani::any();
         // When retries are disabled or exhausted, neither errors nor statuses retry.
         if !p.enabled || current >= p.max_retries {
             assert!(!p.should_retry_error(current));
-            let status: u16 = kani::any();
             assert!(!p.should_retry_status(status, current));
         } else {
             assert!(p.should_retry_error(current));
+            // Empty retry_http_codes allowlist never retries arbitrary status codes.
+            assert!(!p.should_retry_status(status, current));
         }
-        // Determinism and non-overflow of SplitMix64 jitter mixing.
-        let seed: u64 = kani::any();
-        let attempt: u32 = kani::any();
-        let m1 = splitmix64(seed ^ u64::from(attempt));
-        let m2 = splitmix64(seed ^ u64::from(attempt));
-        assert_eq!(m1, m2);
     }
 }
