@@ -1,0 +1,181 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]-*"
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag override (leave empty to auto-derive YYYY.MM.DD-<4-char-sha>)"
+        required: false
+        default: ""
+      draft:
+        description: "Draft release"
+        type: boolean
+        default: true
+      prerelease:
+        description: "Prerelease"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary_ext: ".exe"
+            archive_ext: "zip"
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            binary_ext: ""
+            archive_ext: "tar.gz"
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build Hardened Release Binary (Windows MSVC)
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        env:
+          RUSTFLAGS: -C link-arg=/STACK:16777216 -C control-flow-guard=on -C link-arg=/CETCOMPAT -C target-feature=+crt-static
+        run: cargo build --release --locked --target ${{ matrix.target }} -p rustscrapy-cli
+
+      - name: Build Release Binary (Linux)
+        if: matrix.target != 'x86_64-pc-windows-msvc'
+        run: cargo build --release --locked --target ${{ matrix.target }} -p rustscrapy-cli
+
+      - name: Verify Built Binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & "target/${{ matrix.target }}/release/rustscrapy.exe" version
+          & "target/${{ matrix.target }}/release/rustscrapy.exe" bench --pages 20 --concurrency 4
+
+      - name: Verify Built Binary (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          "./target/${{ matrix.target }}/release/rustscrapy" version
+          "./target/${{ matrix.target }}/release/rustscrapy" bench --pages 20 --concurrency 4
+
+      - name: Package Release Assets (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $pkgName = "rustscrapy-${{ matrix.target }}"
+          $dir = "target/$pkgName"
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/rustscrapy.exe" "$dir/"
+          Copy-Item "README.md", "LICENSE", "NOTICE", "SECURITY.md", "CHANGELOG.md" "$dir/"
+          cargo tree --workspace --locked | Out-File -FilePath "$dir/SBOM-crates.txt" -Encoding utf8
+          Compress-Archive -Path "$dir/*" -DestinationPath "target/$pkgName.zip" -Force
+          $hash = (Get-FileHash -Path "target/$pkgName.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $pkgName.zip" | Out-File -FilePath "target/$pkgName.zip.sha256" -Encoding ascii
+
+      - name: Package Release Assets (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          PKG_NAME="rustscrapy-${{ matrix.target }}"
+          DIR="target/$PKG_NAME"
+          mkdir -p "$DIR"
+          cp "target/${{ matrix.target }}/release/rustscrapy" "$DIR/"
+          cp README.md LICENSE NOTICE SECURITY.md CHANGELOG.md "$DIR/"
+          cargo tree --workspace --locked > "$DIR/SBOM-crates.txt"
+          tar -czvf "target/$PKG_NAME.tar.gz" -C target "$PKG_NAME"
+          sha256sum "target/$PKG_NAME.tar.gz" | awk '{print $1"  '"$PKG_NAME"'.tar.gz"}' > "target/$PKG_NAME.tar.gz.sha256"
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustscrapy-${{ matrix.target }}
+          path: |
+            target/rustscrapy-${{ matrix.target }}.*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: release-artifacts
+
+      - name: Organize Release Files and Compute SHA-256 Checksums
+        run: |
+          mkdir -p dist
+          find release-artifacts -type f \( -name "*.zip" -o -name "*.tar.gz" \) -exec cp {} dist/ \;
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          find ../release-artifacts -type f -name "*.sha256" -exec cp {} . \;
+          cat SHA256SUMS.txt
+
+      - name: Determine Release Tag
+        id: get_tag
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG_NAME: ${{ inputs.tag_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ -n "$INPUT_TAG_NAME" ]; then
+              TAG="$INPUT_TAG_NAME"
+            else
+              TAG="$(date -u +%Y.%m.%d)-$(git rev-parse HEAD | cut -c1-4)"
+            fi
+          else
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          if [[ ! "$TAG" =~ ^([0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9a-f]{4}|v[0-9]+\.[0-9]+\.[0-9]+.*)$ ]]; then
+            echo "::error::Invalid release tag '$TAG'."
+            exit 1
+          fi
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Create or Update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.get_tag.outputs.tag }}
+          IS_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft == false && 'false' || 'true' }}
+          IS_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease == true && 'true' || 'false' }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            args=(release create "$TAG" dist/* --title "RustScrapy $TAG" --generate-notes)
+            if [ "$IS_DRAFT" = "true" ]; then
+              args+=(--draft)
+            fi
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              args+=(--prerelease)
+            fi
+            gh "${args[@]}"
+          fi

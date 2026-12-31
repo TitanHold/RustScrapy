@@ -1,0 +1,52 @@
+[package]
+name = "rustscrapy-engine"
+description = "Async Tokio crawling engine, scheduler, downloader, middlewares, pipelines, built-in spiders, CDP browser hook, and JOBDIR persistence for RustScrapy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["browser", "sqlite"]
+browser = ["dep:tokio-tungstenite", "dep:tokio-rustls", "dep:rustls-pki-types", "dep:webpki-roots", "dep:base64"]
+sqlite = ["dep:rusqlite"]
+
+[dependencies]
+base64 = { workspace = true, optional = true }
+bytes.workspace = true
+csv.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+http.workspace = true
+jiff.workspace = true
+quick-xml.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+rusqlite = { workspace = true, optional = true }
+rustls.workspace = true
+rustls-pki-types = { workspace = true, optional = true }
+rustscrapy-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true, optional = true }
+toml.workspace = true
+tracing.workspace = true
+url.workspace = true
+webpki-roots = { workspace = true, optional = true }
+
+[dev-dependencies]
+axum.workspace = true
+rustscrapy-macros.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

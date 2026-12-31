@@ -1,0 +1,12 @@
+/target/
+*.rs.bk
+*.pdb
+*.log
+.DS_Store
+Thumbs.db
+/.jobdir/
+/httpcache/
+/output.*
+junit.xml
+mutants.out/
+mutants.out.old/

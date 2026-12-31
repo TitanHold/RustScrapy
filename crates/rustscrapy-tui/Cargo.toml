@@ -1,0 +1,22 @@
+[package]
+name = "rustscrapy-tui"
+description = "Live Ratatui terminal telemetry dashboard for RustScrapy crawls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+crossterm.workspace = true
+futures-util.workspace = true
+ratatui.workspace = true
+rustscrapy-core.workspace = true
+rustscrapy-engine = { workspace = true, default-features = false }
+tokio.workspace = true
+
+[lints]
+workspace = true

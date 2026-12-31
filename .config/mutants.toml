@@ -1,0 +1,17 @@
+examine_globs = [
+  "crates/rustscrapy-core/src/robots.rs",
+  "crates/rustscrapy-core/src/security.rs",
+  "crates/rustscrapy-core/src/dedup.rs",
+  "crates/rustscrapy-core/src/throttle.rs",
+  "crates/rustscrapy-core/src/retry.rs",
+  "crates/rustscrapy-core/src/url_util.rs",
+  "crates/rustscrapy-core/src/cookies.rs",
+]
+exclude_globs = [
+  "crates/rustscrapy-cli/**",
+  "crates/rustscrapy-tui/**",
+  "crates/rustscrapy-macros/**",
+  "crates/rustscrapy-engine/**",
+  "crates/rustscrapy/**",
+  "**/tests/**",
+]

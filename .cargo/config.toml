@@ -1,0 +1,3 @@
+[build]
+# Keep host proc-macros and build scripts unaffected; CI sets RUSTFLAGS per target.
+incremental = true

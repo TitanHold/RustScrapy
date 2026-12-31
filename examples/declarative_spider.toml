@@ -1,0 +1,38 @@
+name = "books_demo"
+kind = "basic"
+start_urls = ["https://books.toscrape.com/"]
+allowed_domains = ["books.toscrape.com"]
+item_selector_css = "article.product_pod"
+
+[fields.title]
+css = "h3 a"
+attr = "title"
+
+[fields.price]
+css = ".price_color::text"
+regex = '([0-9.]+)'
+
+[fields.url]
+css = "h3 a::attr(href)"
+urljoin = true
+
+[pagination]
+css = "li.next a::attr(href)"
+max_pages = 3
+
+[[contracts]]
+url = "https://books.toscrape.com/"
+min_items = 1
+scrapes = ["title", "price"]
+
+[settings]
+bot_name = "books_demo"
+robotstxt_obey = true
+concurrent_requests = 8
+download_delay_ms = 500
+autothrottle_enabled = true
+autothrottle_start_delay_ms = 500
+autothrottle_max_delay_ms = 5000
+autothrottle_target_concurrency = 2.0
+trim_whitespace = true
+required_fields = ["title", "price"]

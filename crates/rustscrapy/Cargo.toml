@@ -1,0 +1,42 @@
+[package]
+name = "rustscrapy"
+description = "A modern pure-Rust rewrite of Python's Scrapy and GoScrapy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["browser", "sqlite", "tui"]
+browser = ["rustscrapy-engine/browser"]
+sqlite = ["rustscrapy-engine/sqlite"]
+tui = ["dep:rustscrapy-tui"]
+
+[dependencies]
+rustscrapy-core.workspace = true
+rustscrapy-engine = { workspace = true, default-features = false }
+rustscrapy-macros.workspace = true
+rustscrapy-tui = { workspace = true, optional = true }
+
+[[example]]
+name = "books_scraper"
+path = "../../examples/books_scraper.rs"
+
+[[example]]
+name = "crawl_spider"
+path = "../../examples/crawl_spider.rs"
+
+[dev-dependencies]
+axum.workspace = true
+flate2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

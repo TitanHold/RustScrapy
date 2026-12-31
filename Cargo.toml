@@ -1,0 +1,83 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rustscrapy-core",
+    "crates/rustscrapy-macros",
+    "crates/rustscrapy-engine",
+    "crates/rustscrapy-tui",
+    "crates/rustscrapy-cli",
+    "crates/rustscrapy",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "Apache-2.0"
+authors = ["Andrew D. Paolucci"]
+repository = "https://github.com/TitanHold/RustScrapy"
+keywords = ["scraping", "crawler", "scrapy", "spider", "xpath"]
+categories = ["web-programming::http-client", "parsing", "command-line-utilities"]
+
+[workspace.dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+base64 = "0.23"
+bytes = "1.12.2"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+crossterm = { version = "0.29.0", features = ["event-stream"] }
+csv = "1.4.0"
+ego-tree = "0.11"
+encoding_rs = "0.8.44"
+flate2 = "1.2.0"
+futures-util = "0.3.34"
+hex = "0.4.3"
+http = "1.6.0"
+indexmap = { version = "2.15.0", features = ["serde"] }
+jiff = { version = "1.1.1", features = ["serde"] }
+proc-macro2 = "1.0.113"
+proptest = "1.12.0"
+quick-xml = "0.43.0"
+quote = "1.0.47"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "std", "layout-cache"] }
+regex = "1.13.2"
+reqwest = { version = "0.13.6", default-features = false, features = ["rustls-no-provider", "charset", "http2", "gzip", "brotli", "deflate", "json", "stream"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pki-types = "1"
+scraper = "0.29.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.158", features = ["preserve_order"] }
+sha2 = "0.11.3"
+syn = { version = "2", features = ["full", "extra-traits"] }
+tempfile = "3"
+thiserror = "2.0.28"
+tokio = { version = "1.55.1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake", "url", "__rustls-tls", "rustls-tls-webpki-roots"] }
+toml = "1.2.3"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt", "json"] }
+url = { version = "2.5.9", features = ["serde"] }
+webpki-roots = "1"
+
+rustscrapy-core = { path = "crates/rustscrapy-core", version = "0.1.0" }
+rustscrapy-macros = { path = "crates/rustscrapy-macros", version = "0.1.0" }
+rustscrapy-engine = { path = "crates/rustscrapy-engine", version = "0.1.0" }
+rustscrapy-tui = { path = "crates/rustscrapy-tui", version = "0.1.0" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+ptr_as_ptr = "deny"
+borrow_as_ptr = "deny"
+cast_possible_truncation = "warn"
