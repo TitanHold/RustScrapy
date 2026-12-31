@@ -87,14 +87,18 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Install kani-verifier and run bounded model checks
+      - name: Install kani-verifier
         run: |
           cargo install --locked kani-verifier@0.69.0
           cargo kani setup
-          cargo kani -p rustscrapy-core --harness proof_robots_empty_pattern_behavior
-          cargo kani -p rustscrapy-core --harness proof_bloom_index_always_in_bounds
-          cargo kani -p rustscrapy-core --harness proof_retry_policy_invariants
-          cargo kani -p rustscrapy-core --harness proof_autothrottle_clamps_within_bounds
+      - name: Verify robots.txt proof
+        run: timeout 120 cargo kani -p rustscrapy-core --harness proof_robots_empty_pattern_behavior
+      - name: Verify bloom filter bounds proof
+        run: timeout 120 cargo kani -p rustscrapy-core --harness proof_bloom_index_always_in_bounds
+      - name: Verify retry policy invariants proof
+        run: timeout 120 cargo kani -p rustscrapy-core --harness proof_retry_policy_invariants
+      - name: Verify AutoThrottle clamp proof
+        run: timeout 120 cargo kani -p rustscrapy-core --harness proof_autothrottle_clamps_within_bounds
 
   mutants:
     name: Mutation Testing (cargo-mutants)
