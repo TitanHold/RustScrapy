@@ -252,6 +252,7 @@ mod kani_proofs {
     use super::*;
 
     #[kani::proof]
+    #[kani::unwind(4)]
     fn proof_bloom_index_always_in_bounds() {
         let bf = BloomFilter {
             bits: vec![0u64; 2],

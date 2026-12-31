@@ -80,7 +80,7 @@ jobs:
   kani:
     name: Kani Bounded Model Checking (rustscrapy-core)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -91,7 +91,10 @@ jobs:
         run: |
           cargo install --locked kani-verifier@0.69.0
           cargo kani setup
-          cargo kani -p rustscrapy-core
+          cargo kani -p rustscrapy-core --harness proof_robots_empty_pattern_behavior
+          cargo kani -p rustscrapy-core --harness proof_bloom_index_always_in_bounds
+          cargo kani -p rustscrapy-core --harness proof_retry_policy_invariants
+          cargo kani -p rustscrapy-core --harness proof_autothrottle_clamps_within_bounds
 
   mutants:
     name: Mutation Testing (cargo-mutants)

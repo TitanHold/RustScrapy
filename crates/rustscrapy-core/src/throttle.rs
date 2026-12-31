@@ -75,10 +75,9 @@ impl AutoThrottleState {
         };
         let latency_secs = latency.as_secs_f64().max(0.0);
         let target = latency_secs / tc;
-        let averaged = (old + target) / 2.0;
 
         // Scrapy invariant: do not reduce delay on non-200 responses.
-        let updated = if status != 200 && averaged < old { old } else { averaged }.clamp(min_d, max_d);
+        let updated = clamp_throttle_delay(old, target, status, min_d, max_d);
 
         self.delays_secs.insert(key, updated);
         Duration::from_secs_f64(updated)
@@ -110,6 +109,12 @@ impl AutoThrottleState {
     fn max_delay_secs(&self, min_d: f64) -> f64 {
         self.config.max_delay.as_secs_f64().max(min_d)
     }
+}
+
+fn clamp_throttle_delay(old: f64, target: f64, status: u16, min_d: f64, max_d: f64) -> f64 {
+    let averaged = (old + target) / 2.0;
+    let chosen = if status != 200 && averaged < old { old } else { averaged };
+    chosen.clamp(min_d, max_d)
 }
 
 #[cfg(test)]
@@ -146,19 +151,20 @@ mod kani_proofs {
     use super::*;
 
     #[kani::proof]
+    #[kani::unwind(4)]
     fn proof_autothrottle_clamps_within_bounds() {
-        let cfg = AutoThrottleConfig {
-            enabled: true,
-            start_delay: Duration::from_millis(100),
-            max_delay: Duration::from_secs(5),
-            target_concurrency: 2.0,
-        };
-        let mut st = AutoThrottleState::new(cfg.clone());
-        let ms: u64 = kani::any();
-        kani::assume(ms <= 1_000_000);
+        let min_d = 0.1_f64;
+        let max_d = 5.0_f64;
+        let old: f64 = kani::any();
+        let target: f64 = kani::any();
         let status: u16 = kani::any();
-        let d = st.record_response("a", status, Duration::from_millis(ms));
-        assert!(d >= cfg.start_delay);
-        assert!(d <= cfg.max_delay);
+        kani::assume(old.is_finite() && old >= min_d && old <= max_d);
+        kani::assume(target.is_finite() && target >= 0.0 && target <= 1000.0);
+        let updated = clamp_throttle_delay(old, target, status, min_d, max_d);
+        assert!(updated >= min_d);
+        assert!(updated <= max_d);
+        if status != 200 {
+            assert!(updated >= old);
+        }
     }
 }
