@@ -211,6 +211,44 @@ enum Commands {
         #[arg(long, default_value_t = 16)]
         concurrency: usize,
     },
+    /// Defensively classify WAF blocks, CAPTCHAs, rate limits, or auth walls on a URL or saved response.
+    ProbeBlockers {
+        /// HTTP(S) URL or local HTML file path.
+        target: String,
+        /// Emit structured JSON classification.
+        #[arg(long)]
+        as_json: bool,
+        /// Allow loopback/private IPs when fetching a URL.
+        #[arg(long)]
+        allow_private: bool,
+    },
+    /// Convert an HTML page (URL or local file) into clean Markdown or readable article text.
+    Markdown {
+        /// HTTP(S) URL or local HTML file path.
+        target: String,
+        /// Isolate the main readable article and strip nav/header/footer chrome.
+        #[arg(long)]
+        readable: bool,
+        /// Allow loopback/private IPs when fetching a URL.
+        #[arg(long)]
+        allow_private: bool,
+    },
+    /// Extract OpenGraph, Twitter Card, canonical URL, meta tags, and JSON-LD as JSON.
+    Metadata {
+        /// HTTP(S) URL or local HTML file path.
+        target: String,
+        /// Allow loopback/private IPs when fetching a URL.
+        #[arg(long)]
+        allow_private: bool,
+    },
+    /// Extract HTML forms, resolved action URLs, methods, and input fields as JSON.
+    Forms {
+        /// HTTP(S) URL or local HTML file path.
+        target: String,
+        /// Allow loopback/private IPs when fetching a URL.
+        #[arg(long)]
+        allow_private: bool,
+    },
     /// Print version and compiled feature flags.
     Version,
 }
@@ -535,6 +573,59 @@ async fn main() -> Result<()> {
         Commands::Bench { pages, concurrency } => {
             run_bench(pages.max(1), concurrency.max(1)).await?;
         }
+        Commands::ProbeBlockers {
+            target,
+            as_json,
+            allow_private,
+        } => {
+            let resp = load_response(&target, allow_private).await?;
+            let det = resp.detect_blocker();
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&det)?);
+            } else if let Some(d) = det {
+                println!(
+                    "Blocker detected: vendor={} category={:?} confidence={:?}\nReason: {}\nEvidence: {}\nRecommended action: {:?}",
+                    d.vendor.as_str(),
+                    d.category,
+                    d.confidence,
+                    d.reason,
+                    d.evidence.join(", "),
+                    d.recommended_action
+                );
+                if let Some(ray) = d.ray_id {
+                    println!("Ray / Request ID: {ray}");
+                }
+                if let Some(ra) = d.retry_after_secs {
+                    println!("Retry-After: {ra}s");
+                }
+            } else {
+                println!("No WAF/CAPTCHA/rate-limit blocker detected (HTTP {}).", resp.status);
+            }
+        }
+        Commands::Markdown {
+            target,
+            readable,
+            allow_private,
+        } => {
+            let resp = load_response(&target, allow_private).await?;
+            if readable {
+                let doc = resp.readable();
+                if let Some(title) = doc.title {
+                    println!("<!-- title: {title} | words: {} -->", doc.word_count);
+                }
+                println!("{}", doc.markdown);
+            } else {
+                println!("{}", resp.markdown(true));
+            }
+        }
+        Commands::Metadata { target, allow_private } => {
+            let resp = load_response(&target, allow_private).await?;
+            println!("{}", serde_json::to_string_pretty(&resp.metadata())?);
+        }
+        Commands::Forms { target, allow_private } => {
+            let resp = load_response(&target, allow_private).await?;
+            println!("{}", serde_json::to_string_pretty(&resp.forms())?);
+        }
         Commands::Version => {
             println!(
                 "rustscrapy {} (edition=2024, browser={}, sqlite={}, tui=true)",
@@ -686,7 +777,7 @@ fn run_shell(resp: &Response) -> Result<()> {
         resp.encoding
     );
     println!(
-        "Commands: css <expr> | xpath <expr> | json <expr> | re <pat> | links | headers | status | text [N] | help | quit"
+        "Commands: css <expr> | xpath <expr> | json <expr> | re <pat> | links | md | readable | meta | forms | blockers | headers | status | text [N] | help | quit"
     );
 
     let stdin = io::stdin();
@@ -728,6 +819,31 @@ fn run_shell(resp: &Response) -> Result<()> {
                 }
                 Err(err) => println!("error: {err}"),
             },
+            "md" => println!("{}", resp.markdown(true)),
+            "readable" => {
+                let doc = resp.readable();
+                println!("{}", doc.markdown);
+            }
+            "meta" => {
+                if let Ok(j) = serde_json::to_string_pretty(&resp.metadata()) {
+                    println!("{j}");
+                }
+            }
+            "forms" => {
+                if let Ok(j) = serde_json::to_string_pretty(&resp.forms()) {
+                    println!("{j}");
+                }
+            }
+            "blockers" => match resp.detect_blocker() {
+                Some(d) => println!(
+                    "vendor={} category={:?} action={:?} reason={}",
+                    d.vendor.as_str(),
+                    d.category,
+                    d.recommended_action,
+                    d.reason
+                ),
+                None => println!("No blocker detected."),
+            },
             "headers" => {
                 for (k, vs) in resp.headers.iter() {
                     println!("{k}: {}", vs.join(", "));
@@ -740,7 +856,9 @@ fn run_shell(resp: &Response) -> Result<()> {
                 println!("{snippet}");
             }
             "help" => {
-                println!("css <expr>, xpath <expr>, json <expr>, re <pat>, links, headers, status, text [N], quit");
+                println!(
+                    "css <expr>, xpath <expr>, json <expr>, re <pat>, links, md, readable, meta, forms, blockers, headers, status, text [N], quit"
+                );
             }
             other => println!("unknown command '{other}' (type 'help')"),
         }

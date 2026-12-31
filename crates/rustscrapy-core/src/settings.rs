@@ -84,6 +84,20 @@ pub struct Settings {
     /// Proxy URLs rotated round-robin by `HttpProxyMiddleware`. Credentials redacted in logs.
     pub proxies: Vec<String>,
     pub challenge_policy: ChallengePolicy,
+    /// Consecutive blocks/challenges per domain before `CircuitBreakDomain` opens the breaker.
+    pub challenge_circuit_breaker_threshold: u32,
+    /// Optional JSONL file capturing structured metadata for blocked/challenged/circuit-broken URLs.
+    pub challenge_quarantine_path: Option<PathBuf>,
+    /// Optional JSON state file enabling incremental `DeltaFetch` crawls across runs.
+    pub deltafetch_path: Option<PathBuf>,
+    /// Optional JSON Schema file validated by `JsonSchemaPipeline`.
+    pub item_schema_path: Option<PathBuf>,
+    /// Optional directory for Crawlee-style `KeyValueStore` page snapshots.
+    pub kv_store_dir: Option<PathBuf>,
+    /// Maximum total bytes downloaded across the crawl (`0` = unlimited).
+    pub max_total_bytes: u64,
+    /// Default per-domain page cap (`0` = unlimited).
+    pub default_domain_pages: u64,
     pub jobdir: Option<PathBuf>,
     pub closespider_itemcount: u64,
     pub closespider_pagecount: u64,
@@ -150,6 +164,13 @@ impl Default for Settings {
             default_request_headers: headers,
             proxies: Vec::new(),
             challenge_policy: ChallengePolicy::SkipAndLog,
+            challenge_circuit_breaker_threshold: 3,
+            challenge_quarantine_path: None,
+            deltafetch_path: None,
+            item_schema_path: None,
+            kv_store_dir: None,
+            max_total_bytes: 0,
+            default_domain_pages: 0,
             jobdir: None,
             closespider_itemcount: 0,
             closespider_pagecount: 0,
@@ -370,6 +391,8 @@ impl Settings {
             "challenge_policy" => {
                 self.challenge_policy = match value.to_ascii_lowercase().as_str() {
                     "skip" | "skip_and_log" => ChallengePolicy::SkipAndLog,
+                    "quarantine" | "quarantine_and_skip" => ChallengePolicy::QuarantineAndSkip,
+                    "circuit_break" | "circuit_break_domain" => ChallengePolicy::CircuitBreakDomain,
                     "pause" => ChallengePolicy::Pause,
                     "abort" => ChallengePolicy::Abort,
                     other => {
@@ -380,6 +403,45 @@ impl Settings {
                     }
                 };
             }
+            "challenge_circuit_breaker_threshold" => {
+                self.challenge_circuit_breaker_threshold = value
+                    .parse::<u32>()
+                    .map_err(|err| RustScrapyError::InvalidSetting {
+                        key: key.to_string(),
+                        reason: err.to_string(),
+                    })?
+                    .max(1);
+            }
+            "challenge_quarantine_path" => {
+                self.challenge_quarantine_path = if value.is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(value))
+                };
+            }
+            "deltafetch_path" => {
+                self.deltafetch_path = if value.is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(value))
+                };
+            }
+            "item_schema_path" => {
+                self.item_schema_path = if value.is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(value))
+                };
+            }
+            "kv_store_dir" => {
+                self.kv_store_dir = if value.is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(value))
+                };
+            }
+            "max_total_bytes" => self.max_total_bytes = parse_u64(value)?,
+            "default_domain_pages" => self.default_domain_pages = parse_u64(value)?,
             "jobdir" => {
                 self.jobdir = if value.is_empty() {
                     None

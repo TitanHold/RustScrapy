@@ -14,14 +14,14 @@ use crate::context::{CrawlContext, CrawlControl};
 use crate::downloader::HttpDownloader;
 use crate::error::{EngineError, Result};
 use crate::middleware::{
-    AutoThrottleMiddleware, ChallengeGuardMiddleware, CookiesMiddleware, DefaultHeadersMiddleware, DepthMiddleware,
-    DownloaderMiddleware, HttpCacheMiddleware, HttpErrorMiddleware, HttpProxyMiddleware, MiddlewareAction,
-    OffsiteMiddleware, RefererMiddleware, RetryMiddleware, RobotsTxtMiddleware, SpiderMiddleware, UrlLengthMiddleware,
-    UserAgentMiddleware,
+    AutoThrottleMiddleware, BudgetMiddleware, ChallengeGuardMiddleware, CookiesMiddleware, DefaultHeadersMiddleware,
+    DeltaFetchMiddleware, DepthMiddleware, DownloaderMiddleware, HttpCacheMiddleware, HttpErrorMiddleware,
+    HttpProxyMiddleware, MiddlewareAction, OffsiteMiddleware, RefererMiddleware, RetryMiddleware, RobotsTxtMiddleware,
+    SpiderMiddleware, UrlLengthMiddleware, UserAgentMiddleware,
 };
 use crate::pipeline::{
-    DropDuplicatesPipeline, FeedExportPipeline, ItemPipeline, RequiredFieldsPipeline, TrimWhitespacePipeline,
-    WebhookPipeline,
+    DropDuplicatesPipeline, FeedExportPipeline, ItemPipeline, JsonSchemaPipeline, RequiredFieldsPipeline,
+    TrimWhitespacePipeline, WebhookPipeline,
 };
 use crate::scheduler::Scheduler;
 use crate::spider::{Spider, SpiderOutput};
@@ -33,6 +33,7 @@ pub struct CrawlReport {
     pub close_reason: String,
     pub stats: StatsSnapshot,
     pub items: Vec<Item>,
+    pub blocked: Vec<rustscrapy_core::BlockedUrlRecord>,
 }
 
 /// Outcome of checking one Scrapy Spider Contract (`@url`, `@returns`, `@scrapes`).
@@ -88,6 +89,8 @@ impl Crawler {
         let mut downloader_mws: Vec<Arc<dyn DownloaderMiddleware>> = vec![
             Arc::new(DefaultHeadersMiddleware),
             Arc::new(UserAgentMiddleware::default()),
+            Arc::new(DeltaFetchMiddleware),
+            Arc::new(BudgetMiddleware),
             Arc::new(RobotsTxtMiddleware::new(Arc::clone(&downloader))),
             Arc::new(OffsiteMiddleware::new(settings.allowed_domains.clone())),
             Arc::new(HttpProxyMiddleware::default()),
@@ -124,6 +127,9 @@ impl Crawler {
         }
         if !settings.required_fields.is_empty() {
             pipelines.push(Arc::new(RequiredFieldsPipeline::new(settings.required_fields.clone())));
+        }
+        if let Some(ref schema_path) = settings.item_schema_path {
+            pipelines.push(Arc::new(JsonSchemaPipeline::from_file(schema_path)?));
         }
         if !settings.drop_duplicate_item_fields.is_empty() {
             pipelines.push(Arc::new(DropDuplicatesPipeline::new(
@@ -438,6 +444,8 @@ impl Crawler {
             pipe.close(ctx).await?;
         }
         ctx.persist_cookies().await;
+        ctx.persist_quarantine().await;
+        ctx.persist_deltafetch().await;
         spider.closed(&close_reason);
         ctx.emit(Signal::SpiderClosed {
             spider: spider.name().to_string(),
@@ -447,11 +455,13 @@ impl Crawler {
         ctx.publish_telemetry(0, 0).await;
 
         let stats = ctx.stats.lock().await.finalized_snapshot(ctx.elapsed_ms());
+        let blocked = ctx.blocked_records.lock().await.clone();
         Ok(CrawlReport {
             spider_name: spider.name().to_string(),
             close_reason,
             stats,
             items: collected_items,
+            blocked,
         })
     }
 

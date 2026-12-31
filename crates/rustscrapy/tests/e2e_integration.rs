@@ -541,3 +541,164 @@ fn project_scaffolding_and_discovery() {
     let info2 = rustscrapy::engine::discover_project(&proj_dir).expect("discover2");
     assert_eq!(info2.spiders.len(), 2);
 }
+
+#[tokio::test]
+async fn circuit_breaker_quarantine_deltafetch_schema_and_budget() {
+    let hit_counts = Arc::new(AtomicUsize::new(0));
+    let hc = Arc::clone(&hit_counts);
+    let app = Router::new()
+        .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
+        .route(
+            "/waf/{id}",
+            get(move || {
+                hc.fetch_add(1, Ordering::SeqCst);
+                async {
+                    (
+                        StatusCode::FORBIDDEN,
+                        [("cf-mitigated", "challenge"), ("cf-ray", "ray-test-1")],
+                        Html("<title>Just a moment...</title><div class=\"cf-turnstile\"></div>"),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/item/{id}",
+            get(|axum::extract::Path(id): axum::extract::Path<usize>| async move {
+                if id == 1 {
+                    Html(r#"<article class="card"><h1>Valid Item</h1><span class="price">42</span></article>"#)
+                } else {
+                    Html(r#"<article class="card"><h1>X</h1><span class="price">999999</span></article>"#)
+                }
+            }),
+        );
+    let base = spawn_server(app).await;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let quarantine_path = tmp.path().join("blocked.jsonl");
+    let delta_path = tmp.path().join("delta.json");
+    let schema_path = tmp.path().join("schema.json");
+    let kv_dir = tmp.path().join("kv");
+
+    // 1. CircuitBreakDomain opens after 2 consecutive Cloudflare challenges and quarantines records.
+    let cb_settings = Settings {
+        allow_private_ips: true,
+        robotstxt_obey: false,
+        concurrent_requests: 1,
+        concurrent_requests_per_domain: 1,
+        challenge_policy: ChallengePolicy::CircuitBreakDomain,
+        challenge_circuit_breaker_threshold: 2,
+        challenge_quarantine_path: Some(quarantine_path.clone()),
+        ..Settings::default()
+    };
+    let urls: Vec<String> = (1..=5).map(|i| format!("{base}/waf/{i}")).collect();
+    let rep = Crawler::new(cb_settings)
+        .expect("c")
+        .run(Arc::new(CsvFeedSpider::new("waf", urls)))
+        .await
+        .expect("run");
+    assert_eq!(hit_counts.load(Ordering::SeqCst), 2, "breaker must stop requests 3..=5");
+    assert_eq!(rep.blocked.len(), 2);
+    assert_eq!(rep.blocked[0].vendor, ChallengeVendor::Cloudflare);
+    assert_eq!(rep.blocked[0].ray_id.as_deref(), Some("ray-test-1"));
+    assert!(rep.blocked[1].circuit_broken);
+    assert!(quarantine_path.exists());
+    assert!(std::fs::read_to_string(&quarantine_path).expect("q").lines().count() == 2);
+
+    // 2. JsonSchemaPipeline + DeltaFetch + KeyValueStore
+    std::fs::write(
+        &schema_path,
+        serde_json::to_string(&serde_json::json!({
+            "type": "object",
+            "required": ["title", "price"],
+            "properties": {
+                "title": { "type": "string", "minLength": 3 },
+                "price": { "type": "string", "pattern": "^[0-9]{1,3}$" }
+            }
+        }))
+        .expect("json"),
+    )
+    .expect("write schema");
+
+    let mut fields = BTreeMap::new();
+    fields.insert(
+        "title".to_string(),
+        FieldExtractor {
+            css: Some("h1::text".to_string()),
+            ..Default::default()
+        },
+    );
+    fields.insert(
+        "price".to_string(),
+        FieldExtractor {
+            css: Some(".price::text".to_string()),
+            ..Default::default()
+        },
+    );
+    let spec = DeclarativeSpiderSpec {
+        name: "delta_schema".to_string(),
+        kind: SpiderKind::Basic,
+        start_urls: vec![format!("{base}/item/1"), format!("{base}/item/2")],
+        allowed_domains: vec!["127.0.0.1".to_string()],
+        item_selector_css: Some("article.card".to_string()),
+        item_selector_xpath: None,
+        item_selector_json: None,
+        itertag: None,
+        sitemap_allow: Vec::new(),
+        sitemap_deny: Vec::new(),
+        fields,
+        pagination: None,
+        rules: Vec::new(),
+        render_js: false,
+        contracts: Vec::new(),
+        settings: None,
+    };
+    let ds_settings = Settings {
+        allow_private_ips: true,
+        robotstxt_obey: false,
+        deltafetch_path: Some(delta_path.clone()),
+        item_schema_path: Some(schema_path),
+        kv_store_dir: Some(kv_dir.clone()),
+        ..Settings::default()
+    };
+    let spider = Arc::new(DeclarativeSpider::new(spec).expect("sp"));
+    let r1 = Crawler::new(ds_settings.clone())
+        .expect("c")
+        .run(Arc::clone(&spider) as Arc<dyn Spider>)
+        .await
+        .expect("r1");
+    assert_eq!(r1.items.len(), 1);
+    assert_eq!(r1.items[0].get_str("title"), Some("Valid Item"));
+    assert_eq!(r1.stats.items_dropped, 1);
+    assert!(delta_path.exists());
+
+    // Second run skips both previously crawled URLs via DeltaFetch.
+    let r2 = Crawler::new(ds_settings).expect("c2").run(spider).await.expect("r2");
+    assert_eq!(r2.stats.requests_dropped_deltafetch, 2);
+    assert_eq!(r2.items.len(), 0);
+
+    // KeyValueStore sanity check.
+    let kv = KeyValueStore::open(&kv_dir).expect("kv");
+    kv.put_bytes("snapshot.md", b"# OK", "text/markdown").expect("put");
+    assert_eq!(
+        kv.get_bytes("snapshot.md").expect("get").as_deref(),
+        Some(b"# OK".as_slice())
+    );
+
+    // 3. BudgetMiddleware caps per-domain pages.
+    let bud_settings = Settings {
+        allow_private_ips: true,
+        robotstxt_obey: false,
+        concurrent_requests: 1,
+        concurrent_requests_per_domain: 1,
+        default_domain_pages: 1,
+        ..Settings::default()
+    };
+    let bud_rep = Crawler::new(bud_settings)
+        .expect("cb")
+        .run(Arc::new(CsvFeedSpider::new(
+            "bud",
+            vec![format!("{base}/item/1"), format!("{base}/item/2")],
+        )))
+        .await
+        .expect("bud_rep");
+    assert_eq!(bud_rep.stats.requests_dropped_budget, 1);
+}

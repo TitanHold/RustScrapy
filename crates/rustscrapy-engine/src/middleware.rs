@@ -507,13 +507,34 @@ impl DownloaderMiddleware for HttpCacheMiddleware {
     }
 }
 
-/// Ethical challenge detector: halts, pauses, or logs challenge/429 responses. NEVER bypasses.
+/// Incremental crawl middleware (`scrapy-deltafetch` / `CrawlOnce` parity).
+/// Skips URLs already recorded in `settings.deltafetch_path` from prior runs.
 #[derive(Debug, Default)]
-pub struct ChallengeGuardMiddleware;
+pub struct DeltaFetchMiddleware;
 
-impl DownloaderMiddleware for ChallengeGuardMiddleware {
+impl DownloaderMiddleware for DeltaFetchMiddleware {
     fn priority(&self) -> i32 {
-        600
+        250
+    }
+
+    fn process_request<'a>(
+        &'a self,
+        request: &'a mut Request,
+        ctx: &'a CrawlContext,
+    ) -> BoxFuture<'a, Result<MiddlewareAction>> {
+        Box::pin(async move {
+            if ctx.settings.deltafetch_path.is_none() || request.dont_filter {
+                return Ok(MiddlewareAction::Continue);
+            }
+            let fp = request.fingerprint(ctx.settings.keep_fragments);
+            if ctx.deltafetch_seen.lock().await.contains(&fp) {
+                ctx.stats.lock().await.snapshot.requests_dropped_deltafetch += 1;
+                return Ok(MiddlewareAction::Drop(
+                    "already crawled in previous DeltaFetch run".to_string(),
+                ));
+            }
+            Ok(MiddlewareAction::Continue)
+        })
     }
 
     fn process_response<'a>(
@@ -523,42 +544,196 @@ impl DownloaderMiddleware for ChallengeGuardMiddleware {
         ctx: &'a CrawlContext,
     ) -> BoxFuture<'a, Result<MiddlewareAction>> {
         Box::pin(async move {
+            if ctx.settings.deltafetch_path.is_some() && response.is_success() {
+                let fp = request.fingerprint(ctx.settings.keep_fragments);
+                ctx.deltafetch_seen.lock().await.insert(fp);
+            }
+            Ok(MiddlewareAction::Continue)
+        })
+    }
+}
+
+/// Enforces global byte and per-domain page budgets (`spider-rs` / `Colly` `LimitRule` parity).
+#[derive(Debug, Default)]
+pub struct BudgetMiddleware;
+
+impl DownloaderMiddleware for BudgetMiddleware {
+    fn priority(&self) -> i32 {
+        275
+    }
+
+    fn process_request<'a>(
+        &'a self,
+        request: &'a mut Request,
+        ctx: &'a CrawlContext,
+    ) -> BoxFuture<'a, Result<MiddlewareAction>> {
+        Box::pin(async move {
+            let domain = domain_of(&request.url).unwrap_or_default();
+            if let Some(reason) = ctx.budget.lock().await.exhausted_reason(&domain) {
+                ctx.stats.lock().await.snapshot.requests_dropped_budget += 1;
+                return Ok(MiddlewareAction::Drop(reason));
+            }
+            Ok(MiddlewareAction::Continue)
+        })
+    }
+
+    fn process_response<'a>(
+        &'a self,
+        _request: &'a Request,
+        response: &'a mut Response,
+        ctx: &'a CrawlContext,
+    ) -> BoxFuture<'a, Result<MiddlewareAction>> {
+        Box::pin(async move {
+            let domain = domain_of(&response.url).unwrap_or_default();
+            ctx.budget.lock().await.record(&domain, response.body.len());
+            Ok(MiddlewareAction::Continue)
+        })
+    }
+}
+
+/// Ethical blocker/WAF/CAPTCHA detector with per-domain circuit breaking and quarantine reporting.
+/// Never solves CAPTCHAs, bypasses Turnstile/reCAPTCHA/WAF challenges, or spoofs fingerprints.
+#[derive(Debug, Default)]
+pub struct ChallengeGuardMiddleware;
+
+impl DownloaderMiddleware for ChallengeGuardMiddleware {
+    fn priority(&self) -> i32 {
+        600
+    }
+
+    fn process_request<'a>(
+        &'a self,
+        request: &'a mut Request,
+        ctx: &'a CrawlContext,
+    ) -> BoxFuture<'a, Result<MiddlewareAction>> {
+        Box::pin(async move {
+            let domain = domain_of(&request.url).unwrap_or_default();
+            if let Some(reason) = ctx.breaker.lock().await.open_reason(&domain).map(str::to_string) {
+                ctx.stats.lock().await.snapshot.requests_dropped_policy += 1;
+                return Ok(MiddlewareAction::Drop(format!(
+                    "domain circuit breaker open for '{domain}': {reason}"
+                )));
+            }
+            Ok(MiddlewareAction::Continue)
+        })
+    }
+
+    fn process_response<'a>(
+        &'a self,
+        request: &'a Request,
+        response: &'a mut Response,
+        ctx: &'a CrawlContext,
+    ) -> BoxFuture<'a, Result<MiddlewareAction>> {
+        Box::pin(async move {
+            let domain = domain_of(&response.url).unwrap_or_default();
             let Some(det) = detect_challenge(response) else {
+                if response.is_success() {
+                    ctx.breaker.lock().await.record_success(&domain);
+                }
                 return Ok(MiddlewareAction::Continue);
             };
-            ctx.stats.lock().await.snapshot.challenges_detected += 1;
+            {
+                let mut st = ctx.stats.lock().await;
+                st.snapshot.challenges_detected += 1;
+                *st.snapshot
+                    .challenge_vendor_counts
+                    .entry(det.vendor.as_str().to_string())
+                    .or_insert(0) += 1;
+            }
             ctx.emit(Signal::ChallengeDetected {
                 url: request.url.to_string(),
-                kind: det.kind.clone(),
+                kind: format!("{}:{}", det.vendor.as_str(), det.kind),
                 reason: det.reason.clone(),
             });
             ctx.log_event(
                 "WARN",
-                format!("Challenge detected on {}: {} ({})", request.url, det.kind, det.reason),
+                format!(
+                    "Blocker detected on {}: vendor={} category={:?} action={:?} ({})",
+                    request.url,
+                    det.vendor.as_str(),
+                    det.category,
+                    det.recommended_action,
+                    det.reason
+                ),
             )
             .await;
 
+            let tripped = if ctx.settings.challenge_policy == ChallengePolicy::CircuitBreakDomain {
+                ctx.breaker
+                    .lock()
+                    .await
+                    .record_block(&domain, format!("{}: {}", det.vendor.as_str(), det.reason))
+            } else {
+                false
+            };
+
+            let should_quarantine = ctx.settings.challenge_quarantine_path.is_some()
+                || matches!(
+                    ctx.settings.challenge_policy,
+                    ChallengePolicy::QuarantineAndSkip | ChallengePolicy::CircuitBreakDomain
+                );
+            if should_quarantine {
+                let rec = rustscrapy_core::BlockedUrlRecord {
+                    timestamp_unix_ms: Timestamp::now().as_millisecond(),
+                    url: request.url.to_string(),
+                    domain: domain.clone(),
+                    status: response.status,
+                    vendor: det.vendor,
+                    category: det.category,
+                    confidence: det.confidence,
+                    reason: det.reason.clone(),
+                    ray_id: det.ray_id.clone(),
+                    retry_after_secs: det.retry_after_secs,
+                    evidence: det.evidence.clone(),
+                    recommended_action: det.recommended_action,
+                    circuit_broken: tripped,
+                };
+                ctx.blocked_records.lock().await.push(rec);
+                ctx.stats.lock().await.snapshot.quarantined_urls += 1;
+            }
+
             match ctx.settings.challenge_policy {
                 ChallengePolicy::SkipAndLog => {
-                    // Let RetryMiddleware still handle plain HTTP 429 if enabled.
+                    // Let RetryMiddleware still honor plain HTTP 429 Retry-After backoff if enabled.
                     if response.status == 429 && ctx.settings.retry_enabled {
                         Ok(MiddlewareAction::Continue)
                     } else {
                         Ok(MiddlewareAction::Drop(format!(
-                            "challenge detected ({}): {}",
-                            det.kind, det.reason
+                            "blocker detected ({}): {}",
+                            det.vendor.as_str(),
+                            det.reason
                         )))
                     }
+                }
+                ChallengePolicy::QuarantineAndSkip => Ok(MiddlewareAction::Drop(format!(
+                    "quarantined ({}): {}",
+                    det.vendor.as_str(),
+                    det.reason
+                ))),
+                ChallengePolicy::CircuitBreakDomain => {
+                    if tripped {
+                        ctx.log_event(
+                            "WARN",
+                            format!("Circuit breaker opened for domain '{domain}' ({})", det.vendor.as_str()),
+                        )
+                        .await;
+                    }
+                    Ok(MiddlewareAction::Drop(format!(
+                        "quarantined ({}, circuit_tripped={tripped}): {}",
+                        det.vendor.as_str(),
+                        det.reason
+                    )))
                 }
                 ChallengePolicy::Pause => {
                     ctx.control.set_paused(true);
                     Ok(MiddlewareAction::Drop(format!(
-                        "crawl paused on challenge ({}): {}",
-                        det.kind, det.reason
+                        "crawl paused on blocker ({}): {}",
+                        det.vendor.as_str(),
+                        det.reason
                     )))
                 }
                 ChallengePolicy::Abort => {
-                    let msg = format!("{} ({})", det.reason, det.kind);
+                    let msg = format!("{} ({})", det.reason, det.vendor.as_str());
                     ctx.control.abort_with(msg.clone()).await;
                     Err(EngineError::ChallengeAborted {
                         url: request.url.to_string(),

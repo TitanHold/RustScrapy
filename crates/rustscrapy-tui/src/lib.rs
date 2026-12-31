@@ -207,13 +207,23 @@ pub fn draw_dashboard(frame: &mut Frame<'_>, spider_name: &str, snap: &StatsSnap
         ),
         Color::Magenta,
     );
+    let top_vendor = snap
+        .challenge_vendor_counts
+        .iter()
+        .max_by_key(|(_, c)| *c)
+        .map(|(v, c)| format!("{v}:{c}"))
+        .unwrap_or_else(|| "none".to_string());
     render_kpi(
         frame,
         kpi_cols[3],
-        "Guardrails & Errors",
+        "Guardrails & Blockers",
         format!(
-            "Err: {} | Retry: {}\nRobots: {} | Chlg: {}",
-            snap.errors, snap.retries, snap.requests_dropped_robots, snap.challenges_detected
+            "Err: {} | Retry: {} | CB: {}\nRobots: {} | Chlg: {} ({top_vendor})",
+            snap.errors,
+            snap.retries,
+            snap.circuit_broken_domains.len(),
+            snap.requests_dropped_robots,
+            snap.challenges_detected
         ),
         Color::Yellow,
     );

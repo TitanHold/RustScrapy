@@ -1,12 +1,17 @@
 //! Shared crawl state, pause/cancel coordination, cookie jars, `robots.txt` cache, and signals.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use rustscrapy_core::{AutoThrottleState, CookieJar, RobotsTxt, Settings, Signal, StatsCollector, StatsSnapshot};
+use rustscrapy_core::{
+    AutoThrottleState, BlockedUrlRecord, BudgetTracker, CookieJar, CrawlBudget, DomainCircuitBreaker, RobotsTxt,
+    Settings, Signal, StatsCollector, StatsSnapshot,
+};
 use tokio::sync::{Mutex, RwLock, broadcast, watch};
+
+use crate::kv_store::KeyValueStore;
 
 /// Thread-safe pause/resume/cancel handle shared with the TUI dashboard and signal handlers.
 #[derive(Debug, Clone)]
@@ -79,6 +84,11 @@ pub struct CrawlContext {
     pub cookies: Arc<Mutex<BTreeMap<String, CookieJar>>>,
     pub throttle: Arc<Mutex<AutoThrottleState>>,
     pub robots: Arc<RwLock<BTreeMap<String, RobotsTxt>>>,
+    pub breaker: Arc<Mutex<DomainCircuitBreaker>>,
+    pub budget: Arc<Mutex<BudgetTracker>>,
+    pub blocked_records: Arc<Mutex<Vec<BlockedUrlRecord>>>,
+    pub deltafetch_seen: Arc<Mutex<HashSet<String>>>,
+    pub kv_store: Option<Arc<KeyValueStore>>,
     pub control: CrawlControl,
     pub signals: broadcast::Sender<Signal>,
     pub telemetry_tx: watch::Sender<StatsSnapshot>,
@@ -94,6 +104,26 @@ impl CrawlContext {
         let initial_snap = stats.finalized_snapshot(0);
         let (telemetry_tx, _) = watch::channel(initial_snap);
         let throttle = AutoThrottleState::new(settings.autothrottle_config());
+        let breaker = DomainCircuitBreaker::new(settings.challenge_circuit_breaker_threshold);
+        let budget = BudgetTracker::new(CrawlBudget {
+            max_total_pages: settings.closespider_pagecount,
+            max_total_bytes: settings.max_total_bytes,
+            default_domain_pages: settings.default_domain_pages,
+            domain_pages: BTreeMap::new(),
+        });
+        let deltafetch_seen: HashSet<String> = settings
+            .deltafetch_path
+            .as_ref()
+            .filter(|p| p.exists())
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .map(|v| v.into_iter().collect())
+            .unwrap_or_default();
+        let kv_store = settings
+            .kv_store_dir
+            .as_ref()
+            .and_then(|d| KeyValueStore::open(d).ok())
+            .map(Arc::new);
         let mut jars = BTreeMap::new();
         if let Some(ref p) = settings.cookies_persist_path
             && p.exists()
@@ -109,6 +139,11 @@ impl CrawlContext {
             cookies: Arc::new(Mutex::new(jars)),
             throttle: Arc::new(Mutex::new(throttle)),
             robots: Arc::new(RwLock::new(BTreeMap::new())),
+            breaker: Arc::new(Mutex::new(breaker)),
+            budget: Arc::new(Mutex::new(budget)),
+            blocked_records: Arc::new(Mutex::new(Vec::new())),
+            deltafetch_seen: Arc::new(Mutex::new(deltafetch_seen)),
+            kv_store,
             control: CrawlControl::new(),
             signals,
             telemetry_tx,
@@ -152,11 +187,13 @@ impl CrawlContext {
     /// Publishes an updated snapshot to all telemetry watchers.
     pub async fn publish_telemetry(&self, queue_depth: usize, in_flight: usize) {
         let delays = self.throttle.lock().await.snapshot_ms();
+        let open_domains: Vec<String> = self.breaker.lock().await.open_domains().keys().cloned().collect();
         let mut stats = self.stats.lock().await;
         stats.snapshot.paused = self.control.is_paused();
         stats.snapshot.queue_depth = queue_depth;
         stats.snapshot.in_flight = in_flight;
         stats.snapshot.domain_delays_ms = delays;
+        stats.snapshot.circuit_broken_domains = open_domains;
         let snap = stats.finalized_snapshot(self.elapsed_ms());
         let _ = self.telemetry_tx.send(snap);
     }
@@ -200,6 +237,57 @@ impl CrawlContext {
                 && let Err(err) = jar.save_json(path)
             {
                 tracing::warn!("failed to persist cookies to {}: {err}", path.display());
+            }
+        }
+    }
+
+    /// Writes blocked/challenged URL quarantine records as JSONL when configured.
+    pub async fn persist_quarantine(&self) {
+        if let Some(ref path) = self.settings.challenge_quarantine_path {
+            let records = self.blocked_records.lock().await.clone();
+            if records.is_empty() {
+                return;
+            }
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let mut buf = String::new();
+            for rec in &records {
+                if let Ok(line) = serde_json::to_string(rec) {
+                    buf.push_str(&line);
+                    buf.push('\n');
+                }
+            }
+            let tmp = path.with_extension("tmp");
+            if std::fs::write(&tmp, buf).is_ok() {
+                if path.exists() {
+                    let _ = std::fs::remove_file(path);
+                }
+                let _ = std::fs::rename(&tmp, path);
+            }
+        }
+    }
+
+    /// Persists incremental `DeltaFetch` fingerprints when configured.
+    pub async fn persist_deltafetch(&self) {
+        if let Some(ref path) = self.settings.deltafetch_path {
+            let mut seen: Vec<String> = self.deltafetch_seen.lock().await.iter().cloned().collect();
+            seen.sort();
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(bytes) = serde_json::to_vec_pretty(&seen) {
+                let tmp = path.with_extension("tmp");
+                if std::fs::write(&tmp, bytes).is_ok() {
+                    if path.exists() {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    let _ = std::fs::rename(&tmp, path);
+                }
             }
         }
     }

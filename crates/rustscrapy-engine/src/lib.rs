@@ -13,6 +13,7 @@ pub mod context;
 pub mod downloader;
 pub mod engine;
 pub mod error;
+pub mod kv_store;
 pub mod middleware;
 pub mod pipeline;
 pub mod project;
@@ -23,17 +24,18 @@ pub use context::{CrawlContext, CrawlControl};
 pub use downloader::HttpDownloader;
 pub use engine::{ContractResult, CrawlReport, Crawler};
 pub use error::{EngineError, Result};
+pub use kv_store::{KeyValueStore, KvRecordMeta};
 pub use middleware::{
-    AutoThrottleMiddleware, ChallengeGuardMiddleware, CookiesMiddleware, DefaultHeadersMiddleware, DepthMiddleware,
-    DownloaderMiddleware, HttpCacheMiddleware, HttpErrorMiddleware, HttpProxyMiddleware, MiddlewareAction,
-    OffsiteMiddleware, RefererMiddleware, RetryMiddleware, RobotsTxtMiddleware, SpiderMiddleware, UrlLengthMiddleware,
-    UserAgentMiddleware,
+    AutoThrottleMiddleware, BudgetMiddleware, ChallengeGuardMiddleware, CookiesMiddleware, DefaultHeadersMiddleware,
+    DeltaFetchMiddleware, DepthMiddleware, DownloaderMiddleware, HttpCacheMiddleware, HttpErrorMiddleware,
+    HttpProxyMiddleware, MiddlewareAction, OffsiteMiddleware, RefererMiddleware, RetryMiddleware, RobotsTxtMiddleware,
+    SpiderMiddleware, UrlLengthMiddleware, UserAgentMiddleware,
 };
 #[cfg(feature = "sqlite")]
 pub use pipeline::SqliteFeedExporter;
 pub use pipeline::{
-    DropDuplicatesPipeline, FeedExportPipeline, ItemPipeline, RequiredFieldsPipeline, TransformPipeline,
-    TrimWhitespacePipeline, ValidationPipeline, WebhookPipeline,
+    DropDuplicatesPipeline, FeedExportPipeline, ItemPipeline, JsonSchemaPipeline, RequiredFieldsPipeline,
+    TransformPipeline, TrimWhitespacePipeline, ValidationPipeline, WebhookPipeline,
 };
 pub use project::{ProjectInfo, discover_project, genspider, startproject};
 pub use scheduler::{JobCheckpoint, Scheduler};

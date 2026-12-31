@@ -469,6 +469,31 @@ impl Response {
         let ct = self.headers.get("content-type").unwrap_or("").to_ascii_lowercase();
         ct.contains("text/html") || ct.contains("application/xhtml")
     }
+
+    /// Converts HTML response content to clean Markdown (optionally stripping boilerplate chrome).
+    pub fn markdown(&self, strip_boilerplate: bool) -> String {
+        crate::markdown::html_to_markdown(self.text(), Some(&self.url), strip_boilerplate)
+    }
+
+    /// Extracts primary readable article/main content as Markdown, plain text, and word count.
+    pub fn readable(&self) -> crate::markdown::ReadableDocument {
+        crate::markdown::extract_readable(self.text(), Some(&self.url))
+    }
+
+    /// Extracts structured metadata (OpenGraph, Twitter Cards, canonical URL, `<meta>`, JSON-LD).
+    pub fn metadata(&self) -> crate::metadata::PageMetadata {
+        crate::metadata::extract_metadata(self.text(), Some(&self.url))
+    }
+
+    /// Extracts HTML `<form>` elements with resolved `action` URLs and field definitions.
+    pub fn forms(&self) -> Vec<crate::forms::HtmlForm> {
+        crate::forms::extract_forms(self.text(), &self.url)
+    }
+
+    /// Classifies any rate limit, WAF block, CAPTCHA, PoW challenge, or auth wall on this response.
+    pub fn detect_blocker(&self) -> Option<crate::security::ChallengeDetection> {
+        crate::security::detect_challenge(self)
+    }
 }
 
 fn is_likely_json(text: &str) -> bool {

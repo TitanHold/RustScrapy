@@ -15,4 +15,8 @@
 | `rustscrapy robots <url> [--user-agent UA] [--allow-private]` | Evaluate RFC 9309 `robots.txt` rules and `Crawl-delay` |
 | `rustscrapy export <in> <out> [-f fmt] [--overwrite]` | Convert feeds across JSON, JSONL, CSV, XML, Markdown, and SQLite |
 | `rustscrapy bench [--pages 200] [--concurrency 16]` | Local loopback benchmark (zero external network traffic) |
+| `rustscrapy probe-blockers <url\|file> [--as-json] [--allow-private]` | Defensively classify WAF blocks, CAPTCHAs, rate limits, or auth walls |
+| `rustscrapy markdown <url\|file> [--readable] [--allow-private]` | Convert HTML to clean Markdown or boilerplate-stripped readable article |
+| `rustscrapy metadata <url\|file> [--allow-private]` | Extract canonical URL, `<meta>`, OpenGraph, Twitter Cards, and JSON-LD |
+| `rustscrapy forms <url\|file> [--allow-private]` | Extract HTML `<form>` elements, resolved actions, methods, and controls |
 | `rustscrapy version` | Show version and enabled features |

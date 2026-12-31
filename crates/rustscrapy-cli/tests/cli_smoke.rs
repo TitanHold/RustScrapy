@@ -194,3 +194,46 @@ fn cli_local_loopback_bench() {
     assert!(txt.contains("items=15"));
     assert!(txt.contains("errors=0"));
 }
+
+#[test]
+fn cli_markdown_metadata_forms_and_probe_blockers() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let html_path = tmp.path().join("article.html");
+    std::fs::write(
+        &html_path,
+        r#"<html lang="en"><head><title>Doc</title><meta property="og:title" content="OG Doc"></head>
+        <body><nav><a href="/">Home</a></nav>
+        <article><h1>Main Heading</h1><p>This is clean readable content designed for Rust extraction pipelines.</p></article>
+        <form action="/submit" method="post"><input name="q" type="text"></form>
+        </body></html>"#,
+    )
+    .expect("write");
+
+    let md = bin()
+        .args(["markdown"])
+        .arg(&html_path)
+        .arg("--readable")
+        .output()
+        .expect("md");
+    assert!(md.status.success());
+    let md_txt = String::from_utf8_lossy(&md.stdout);
+    assert!(md_txt.contains("# Main Heading"));
+    assert!(!md_txt.contains("Home"));
+
+    let meta = bin().args(["metadata"]).arg(&html_path).output().expect("meta");
+    assert!(meta.status.success());
+    assert!(String::from_utf8_lossy(&meta.stdout).contains("OG Doc"));
+
+    let forms = bin().args(["forms"]).arg(&html_path).output().expect("forms");
+    assert!(forms.status.success());
+    assert!(String::from_utf8_lossy(&forms.stdout).contains("/submit"));
+
+    let probe = bin()
+        .args(["probe-blockers"])
+        .arg(&html_path)
+        .arg("--as-json")
+        .output()
+        .expect("probe");
+    assert!(probe.status.success());
+    assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "null");
+}

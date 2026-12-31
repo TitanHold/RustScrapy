@@ -99,6 +99,8 @@ jobs:
         run: timeout 120 cargo kani -p rustscrapy-core --harness proof_retry_policy_invariants
       - name: Verify AutoThrottle clamp proof
         run: timeout 120 cargo kani -p rustscrapy-core --harness proof_autothrottle_clamps_within_bounds
+      - name: Verify circuit breaker proof
+        run: timeout 120 cargo kani -p rustscrapy-core --harness proof_circuit_breaker_trips_at_threshold
 
   mutants:
     name: Mutation Testing (cargo-mutants)

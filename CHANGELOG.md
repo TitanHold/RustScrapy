@@ -2,6 +2,23 @@
 
 All notable changes to RustScrapy are documented in this file.
 
+## [0.2.0] - 2026-12-31
+
+### Added
+- **Defensive Blocker / WAF / CAPTCHA Classification & Quarantine (No Bypass or Solving)**:
+  - Expanded `detect_challenge` in `rustscrapy-core` with `ChallengeVendor` (`Cloudflare`, `Turnstile`, `ReCaptcha`, `HCaptcha`, `AwsWaf`, `DataDome`, `Akamai`, `PerimeterX`, `Arkose`, `Fastly`, `Altcha`, `AuthWall`, `RateLimit`, `Unknown`), `ChallengeKind`, `ChallengeConfidence`, `RecommendedAction`, `ray_id` (`cf-ray`, `x-fastly-request-id`, `x-amz-cf-id`), `Retry-After` seconds, and matched `evidence` headers/markers.
+  - Added pure-Rust `DomainCircuitBreaker` (with Kani proof `proof_circuit_breaker_trips_at_threshold`) and new `ChallengePolicy` modes: `QuarantineAndSkip` and `CircuitBreakDomain`.
+  - Added structured JSONL quarantine dead-letter export (`challenge_quarantine_path`), `CrawlReport::blocked`, `StatsSnapshot::challenge_vendor_counts` / `circuit_broken_domains`, and `rustscrapy probe-blockers`.
+- **Features from `Crawlee`, `spider-rs`, `Colly`, `Katana`, `Trafilatura`, and `Scrapy` Extensions**:
+  - Clean HTML-to-Markdown conversion and Readability article extraction (`Response::markdown`, `Response::readable`, `rustscrapy markdown --readable`, `shell md`/`readable`).
+  - Structured metadata extraction (`Response::metadata`: canonical URL, `<meta>`, OpenGraph, Twitter Cards, JSON-LD; `rustscrapy metadata`, `shell meta`).
+  - Read-only HTML `<form>` extraction + explicit `HtmlForm::to_request` (`Response::forms`, `rustscrapy forms`, `shell forms`).
+  - Incremental crawling via `DeltaFetchMiddleware` (`deltafetch_path`).
+  - Per-domain page & global byte caps via `BudgetMiddleware` (`CrawlBudget`, `default_domain_pages`, `max_total_bytes`).
+  - Pure-Rust `JsonSchemaPipeline` (`item_schema_path`).
+  - Path-traversal-safe persistent `KeyValueStore` with SHA-256 integrity metadata (`kv_store_dir`).
+  - Live TUI dashboard now displays top detected blocker vendor and circuit-broken domain count.
+
 ## [0.1.0] - 2026-12-31
 
 ### Added

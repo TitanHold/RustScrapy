@@ -105,4 +105,11 @@ proptest! {
         let private10 = Url::parse(&format!("http://10.{b}.{c}.{d}/")).expect("url");
         prop_assert!(policy.validate_url(&private10).is_err());
     }
+
+    #[test]
+    fn json_schema_and_markdown_never_panic(html in ".*") {
+        let _ = rustscrapy_core::html_to_markdown(&html, None, true);
+        let _ = rustscrapy_core::extract_readable(&html, None);
+        let _ = rustscrapy_core::extract_metadata(&html, None);
+    }
 }

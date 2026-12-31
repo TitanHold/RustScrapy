@@ -153,6 +153,48 @@ impl ItemPipeline for DropDuplicatesPipeline {
     }
 }
 
+/// Validates every item against a JSON Schema subset before feed export.
+#[derive(Debug, Clone)]
+pub struct JsonSchemaPipeline {
+    schema: Value,
+}
+
+impl JsonSchemaPipeline {
+    /// Creates a pipeline enforcing `schema`.
+    pub fn new(schema: Value) -> Self {
+        Self { schema }
+    }
+
+    /// Loads a JSON Schema from disk.
+    pub fn from_file(path: &std::path::Path) -> Result<Self> {
+        let raw = std::fs::read_to_string(path)?;
+        let schema: Value = serde_json::from_str(&raw)
+            .map_err(|err| EngineError::Core(rustscrapy_core::RustScrapyError::Serialization(err.to_string())))?;
+        Ok(Self::new(schema))
+    }
+}
+
+impl ItemPipeline for JsonSchemaPipeline {
+    fn priority(&self) -> i32 {
+        250
+    }
+
+    fn process_item<'a>(&'a self, item: Item, ctx: &'a CrawlContext) -> PipeFuture<'a, Result<Option<Item>>> {
+        Box::pin(async move {
+            let errs = rustscrapy_core::validate_json_schema(&self.schema, &item.to_json_value());
+            if !errs.is_empty() {
+                ctx.log_event(
+                    "WARN",
+                    format!("Item failed JSON Schema validation: {}", errs.join("; ")),
+                )
+                .await;
+                return Ok(None);
+            }
+            Ok(Some(item))
+        })
+    }
+}
+
 /// Custom predicate validation pipeline.
 pub struct ValidationPipeline {
     name: String,
