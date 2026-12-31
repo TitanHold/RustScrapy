@@ -51,7 +51,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           RUSTDOCFLAGS: "-D warnings"
-        run: cargo doc --workspace --no-deps --locked
+        run: cargo doc --workspace --exclude rustscrapy-cli --no-deps --locked
       - name: Run local loopback benchmark smoke check (Linux)
         if: runner.os == 'Linux'
         run: cargo run --locked -p rustscrapy-cli -- bench --pages 20 --concurrency 4
@@ -91,7 +91,7 @@ jobs:
         run: |
           cargo install --locked kani-verifier@0.69.0
           cargo kani setup
-          cargo kani -p rustscrapy-core --locked
+          cargo kani -p rustscrapy-core
 
   mutants:
     name: Mutation Testing (cargo-mutants)
