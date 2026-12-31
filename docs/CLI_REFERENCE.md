@@ -20,3 +20,5 @@
 | `rustscrapy metadata <url\|file> [--allow-private]` | Extract canonical URL, `<meta>`, OpenGraph, Twitter Cards, and JSON-LD |
 | `rustscrapy forms <url\|file> [--allow-private]` | Extract HTML `<form>` elements, resolved actions, methods, and controls |
 | `rustscrapy version` | Show version and enabled features |
+
+> For full flags, environment variables, examples, and the interactive `shell` REPL command table, see the [CLI and Shell Reference](https://github.com/TitanHold/RustScrapy/wiki/CLI-and-Shell-Reference) wiki page.

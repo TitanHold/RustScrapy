@@ -40,3 +40,5 @@ Field-level attributes:
 - `default = "..."` — fallback value when empty
 - `nested` — recursively invoke `FromElement::from_selector` on matched elements
 - Automatic `Option<T>` (optional) and `Vec<T>` (multi-match) handling.
+
+> For full `SelectorList` chaining, `ItemLoader` (12 processors), and nested `FromResponse` examples, see the [Selectors and FromResponse](https://github.com/TitanHold/RustScrapy/wiki/Selectors-and-FromResponse) wiki page.

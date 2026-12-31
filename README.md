@@ -115,6 +115,7 @@ rustscrapy bench --pages 200 --concurrency 16
 
 ## Documentation
 
+- **Full Companion Wiki:** [RustScrapy Wiki](https://github.com/TitanHold/RustScrapy/wiki) (20 guides covering [Tutorial](https://github.com/TitanHold/RustScrapy/wiki/Tutorial), [Requests & Responses](https://github.com/TitanHold/RustScrapy/wiki/Requests-and-Responses), [Migration Guide](https://github.com/TitanHold/RustScrapy/wiki/Migration-Guide), [Common Practices & Recipes](https://github.com/TitanHold/RustScrapy/wiki/Common-Practices-and-Recipes), [Errors & Troubleshooting](https://github.com/TitanHold/RustScrapy/wiki/Errors-and-Troubleshooting), [Deployment & Operations](https://github.com/TitanHold/RustScrapy/wiki/Deployment-and-Operations), and more)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Selectors & `#[derive(FromResponse)]`](docs/SELECTORS_AND_DERIVE.md)
 - [Middlewares & Pipelines](docs/MIDDLEWARES_AND_PIPELINES.md)

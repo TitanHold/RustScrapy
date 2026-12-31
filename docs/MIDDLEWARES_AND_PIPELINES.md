@@ -38,3 +38,5 @@
 | 400 | `TransformPipeline` | Custom mapping closure |
 | 900 | `FeedExportPipeline` | Atomic export to JSON, JSONL, CSV, XML, Markdown, or SQLite (`sqlite` feature) |
 | 950 | `WebhookPipeline` | Batched SSRF-safe HTTP POST JSON delivery |
+
+> For `FeedFormat` matrices, `HttpCache` (`Dummy` vs `Rfc7234`), `AutoThrottle`, `RetryPolicy`, cookie jars, and custom middleware/pipeline recipes, see the [Middlewares, Pipelines, and Exports](https://github.com/TitanHold/RustScrapy/wiki/Middlewares-Pipelines-and-Exports) and [Common Practices and Recipes](https://github.com/TitanHold/RustScrapy/wiki/Common-Practices-and-Recipes) wiki pages.

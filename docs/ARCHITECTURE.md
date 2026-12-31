@@ -13,8 +13,8 @@ Spider.start_requests()
         │  └── Atomic JOBDIR checkpoint.json (pause / resume)
         ▼
  Downloader Middlewares (priority 100 -> 800)
-   DefaultHeaders -> UserAgent -> RobotsTxt -> Offsite -> HttpProxy ->
-   Cookies -> HttpCache -> ChallengeGuard -> AutoThrottle -> Retry
+   DefaultHeaders -> UserAgent -> DeltaFetch -> Budget -> RobotsTxt -> Offsite ->
+   HttpProxy -> Cookies -> HttpCache -> ChallengeGuard -> AutoThrottle -> Retry
         │
         ▼
   HttpDownloader (reqwest + rustls/ring)  ──or──  CdpRenderer (optional WS)
@@ -33,9 +33,14 @@ Spider.start_requests()
         │
         ├── Requests ──> Scheduler
         └── Items ─────> Item Pipelines (priority 100 -> 950)
-                           TrimWhitespace -> RequiredFields -> DropDuplicates ->
-                           Validation -> Transform -> FeedExport -> Webhook
+                           TrimWhitespace -> RequiredFields -> JsonSchema ->
+                           DropDuplicates -> Validation -> Transform ->
+                           FeedExport -> Webhook
 ```
+
+`CrawlContext` also exposes optional `KeyValueStore` snapshot storage (`kv_store_dir`), `DomainCircuitBreaker`, `BudgetTracker`, JSONL quarantine records (`challenge_quarantine_path`), and `DeltaFetch` fingerprint persistence (`deltafetch_path`).
+
+> See the [Architecture](https://github.com/TitanHold/RustScrapy/wiki/Architecture) wiki page for Mermaid diagrams, signal definitions, `StatsSnapshot` fields, and close conditions.
 
 ## Crate Dependency Graph
 
