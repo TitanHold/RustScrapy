@@ -249,7 +249,12 @@ mod tests {
     #[cfg(kani)]
     #[kani::proof]
     fn proof_bloom_index_always_in_bounds() {
-        let bf = BloomFilter::new(32, 0.05);
+        let bf = BloomFilter {
+            bits: vec![0u64; 2],
+            num_bits: 128,
+            num_hashes: 3,
+            count: 0,
+        };
         let h1: u64 = kani::any();
         let h2: u64 = kani::any();
         let i: u32 = kani::any();
