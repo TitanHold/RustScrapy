@@ -149,23 +149,32 @@ fn is_boilerplate_element(el: &ElementRef<'_>) -> bool {
     {
         return true;
     }
-    let id_class = format!(
-        "{} {}",
-        el.value().attr("id").unwrap_or(""),
-        el.value().attr("class").unwrap_or("")
-    )
-    .to_ascii_lowercase();
-    const NOISE: &[&str] = &[
+    // Match exact whitespace-delimited id/class tokens rather than raw substrings so
+    // layout modifier classes like `Layout--sidebarPosition-end` or `has-sidebar`
+    // do not prune primary content containers.
+    const NOISE_TOKENS: &[&str] = &[
         "cookie-banner",
         "cookie-consent",
         "breadcrumb",
+        "breadcrumbs",
         "sidebar",
+        "left-sidebar",
+        "right-sidebar",
+        "site-sidebar",
         "navbar",
         "site-footer",
         "site-header",
         "newsletter-signup",
     ];
-    NOISE.iter().any(|n| id_class.contains(n))
+    let id_tok = el.value().attr("id").unwrap_or("").trim().to_ascii_lowercase();
+    if !id_tok.is_empty() && NOISE_TOKENS.contains(&id_tok.as_str()) {
+        return true;
+    }
+    el.value()
+        .attr("class")
+        .unwrap_or("")
+        .split_whitespace()
+        .any(|tok| NOISE_TOKENS.contains(&tok.to_ascii_lowercase().as_str()))
 }
 
 struct MdCtx<'a> {
@@ -502,5 +511,36 @@ mod tests {
         assert!(!readable.markdown.contains("Copyright 2026"));
         assert!(!readable.markdown.contains("color:red"));
         assert!(readable.word_count >= 10);
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "upstream servo_arc-0.5.0 / tendril-0.5.1 Tree Borrows / int-to-ptr limitation inside scraper/html5ever"
+    )]
+    fn layout_modifier_classes_with_sidebar_substring_keep_main_content() {
+        let html = r#"
+        <html><head><title>Wiki Page</title></head>
+        <body>
+          <div class="Layout Layout--flowRow-until-md Layout--sidebarPosition-end">
+            <main>
+              <div id="wiki-body">
+                <h1>Architecture</h1>
+                <p>RustScrapy implements Scrapy's decoupled event-driven architecture on Tokio.</p>
+              </div>
+            </main>
+            <div class="sidebar"><a href="/other">Related Link</a></div>
+          </div>
+        </body></html>
+        "#;
+        let base = Url::parse("https://github.com/TitanHold/RustScrapy/wiki/Architecture").expect("url");
+        let readable = extract_readable(html, Some(&base));
+        assert!(readable.markdown.contains("# Architecture"));
+        assert!(readable.markdown.contains("decoupled event-driven architecture"));
+        assert!(readable.word_count >= 8);
+
+        let full_md = html_to_markdown(html, Some(&base), true);
+        assert!(full_md.contains("decoupled event-driven architecture"));
+        assert!(!full_md.contains("Related Link"));
     }
 }

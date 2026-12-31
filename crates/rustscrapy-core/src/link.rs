@@ -29,6 +29,7 @@ pub struct Link {
 
 /// Declarative filter rules for extracting links from HTML responses.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LinkExtractor {
     pub allow: Vec<String>,
     pub deny: Vec<String>,
@@ -186,5 +187,27 @@ mod tests {
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].url.as_str(), "https://example.com/products/1");
         assert_eq!(links[0].text, "Prod 1");
+    }
+
+    #[test]
+    fn link_extractor_toml_uses_defaults_for_omitted_fields() {
+        let parsed: LinkExtractor = toml::from_str(
+            r#"
+allow = ['/article/\d+']
+allow_domains = ["example.com"]
+"#,
+        )
+        .expect("toml");
+        assert_eq!(parsed.allow, vec![r"/article/\d+".to_string()]);
+        assert_eq!(parsed.allow_domains, vec!["example.com".to_string()]);
+        assert!(parsed.deny.is_empty());
+        assert!(parsed.deny_domains.is_empty());
+        assert!(parsed.restrict_xpath.is_empty());
+        assert_eq!(parsed.tags, vec!["a".to_string(), "area".to_string()]);
+        assert_eq!(parsed.attrs, vec!["href".to_string()]);
+        assert!(parsed.canonicalize);
+        assert!(parsed.unique);
+        assert!(parsed.follow_nofollow);
+        assert_eq!(parsed.deny_extensions.len(), IGNORED_EXTENSIONS.len());
     }
 }
