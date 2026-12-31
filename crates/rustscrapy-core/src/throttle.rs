@@ -139,8 +139,12 @@ mod tests {
         let d3 = st.record_response("example.com", 200, Duration::from_millis(100));
         assert!((d3.as_secs_f64() - 1.3).abs() < 1e-6);
     }
+}
 
-    #[cfg(kani)]
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
     #[kani::proof]
     fn proof_autothrottle_clamps_within_bounds() {
         let cfg = AutoThrottleConfig {

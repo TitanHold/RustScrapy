@@ -113,8 +113,12 @@ mod tests {
         assert_eq!(p.backoff_delay(0, Some(3), 1), Duration::from_secs(3));
         assert_eq!(p.backoff_delay(0, Some(99), 1), Duration::from_secs(5));
     }
+}
 
-    #[cfg(kani)]
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
     #[kani::proof]
     fn proof_retry_delay_bounded() {
         let p = RetryPolicy::default();

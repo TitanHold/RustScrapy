@@ -296,8 +296,12 @@ mod tests {
         let robots = RobotsTxt::parse("User-agent: *\nDisallow:\n");
         assert!(robots.is_allowed("AnyBot", "/anything"));
     }
+}
 
-    #[cfg(kani)]
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
     #[kani::proof]
     fn proof_robots_empty_pattern_behavior() {
         let allow_all = RobotsTxt::allow_all();

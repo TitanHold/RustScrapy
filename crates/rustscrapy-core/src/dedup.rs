@@ -245,8 +245,12 @@ mod tests {
         let restored = BloomFilter::from_snapshot(&bf.snapshot_json()).expect("restore");
         assert!(restored.contains("fp-item-42"));
     }
+}
 
-    #[cfg(kani)]
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
     #[kani::proof]
     fn proof_bloom_index_always_in_bounds() {
         let bf = BloomFilter {
