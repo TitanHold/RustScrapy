@@ -163,7 +163,7 @@ impl SelectorList {
 
     /// Applies a regex across every matched item's text.
     pub fn re(&self, pattern: &str) -> Result<Vec<String>> {
-        let re = Regex::new(pattern).map_err(|err| RustScrapyError::InvalidSelector {
+        let re = crate::sanitize::compile_bounded_regex(pattern).map_err(|err| RustScrapyError::InvalidSelector {
             kind: "regex",
             expr: pattern.to_string(),
             reason: err.to_string(),
@@ -332,7 +332,7 @@ impl Selector {
 
     /// Extracts regex matches from the source text.
     pub fn re(&self, pattern: &str) -> Result<Vec<String>> {
-        let re = Regex::new(pattern).map_err(|err| RustScrapyError::InvalidSelector {
+        let re = crate::sanitize::compile_bounded_regex(pattern).map_err(|err| RustScrapyError::InvalidSelector {
             kind: "regex",
             expr: pattern.to_string(),
             reason: err.to_string(),
@@ -377,7 +377,8 @@ fn split_css_pseudo(expr: &str) -> (&str, CssPseudo) {
 }
 
 fn looks_like_full_document(html: &str) -> bool {
-    let head = &html[..html.len().min(256)].to_ascii_lowercase();
+    let end = crate::sanitize::floor_char_boundary(html, 256);
+    let head = html[..end].to_ascii_lowercase();
     head.contains("<!doctype") || head.contains("<html")
 }
 
@@ -439,5 +440,17 @@ mod tests {
     fn json_selector_extracts_values() {
         let sel = Selector::from_json_text(r#"{"items":[{"name":"a"},{"name":"b"}]}"#);
         assert_eq!(sel.jsonpath("$.items[*].name").expect("ok").getall(), vec!["a", "b"]);
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "upstream servo_arc-0.5.0 / tendril-0.5.1 Tree Borrows / int-to-ptr limitation inside scraper/html5ever"
+    )]
+    fn utf8_straddling_byte_256_does_not_panic() {
+        let html = format!("{}é<p>ok</p>", "a".repeat(255));
+        let sel = Selector::from_html(html);
+        assert_eq!(sel.css("p::text").expect("ok").get().as_deref(), Some("ok"));
+        assert!(!looks_like_full_document(&format!("{}é", "x".repeat(255))));
     }
 }

@@ -174,18 +174,25 @@ impl RobotsTxtMiddleware {
             return cached.clone();
         }
         let robots_url = format!("{origin}/robots.txt");
-        let parsed = match Request::get(&robots_url) {
+        let (parsed, should_cache) = match Request::get(&robots_url) {
             Ok(mut r) => {
                 r.proxy = request.proxy.clone();
                 r.headers.insert("user-agent", ctx.settings.user_agent.clone());
-                match self.downloader.fetch(&r).await {
-                    Ok(resp) if resp.is_success() => RobotsTxt::parse(resp.text()),
-                    _ => RobotsTxt::allow_all(),
+                match self
+                    .downloader
+                    .fetch_bounded(&r, rustscrapy_core::robots::MAX_ROBOTS_BYTES)
+                    .await
+                {
+                    Ok(resp) if resp.is_success() => (RobotsTxt::parse(resp.text()), true),
+                    Ok(resp) if (400..500).contains(&resp.status) => (RobotsTxt::allow_all(), true),
+                    _ => (RobotsTxt::allow_all(), false),
                 }
             }
-            Err(_) => RobotsTxt::allow_all(),
+            Err(_) => (RobotsTxt::allow_all(), false),
         };
-        ctx.robots.write().await.insert(origin, parsed.clone());
+        if should_cache {
+            ctx.robots.write().await.insert(origin, parsed.clone());
+        }
         parsed
     }
 }
@@ -240,7 +247,7 @@ impl OffsiteMiddleware {
 
 impl DownloaderMiddleware for OffsiteMiddleware {
     fn priority(&self) -> i32 {
-        350
+        285
     }
 
     fn process_request<'a>(

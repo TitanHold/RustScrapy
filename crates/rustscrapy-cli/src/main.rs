@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use rustscrapy_core::{
     DeclarativeSpiderSpec, FeedConfig, FeedFormat, LinkExtractor, Request, Response, RobotsTxt, Settings, SpiderKind,
-    decode_items, encode_items,
+    decode_items, encode_items, sanitize_for_terminal,
 };
 use rustscrapy_engine::{Crawler, DeclarativeSpider, HttpDownloader, discover_project, genspider, startproject};
 use tokio::sync::watch;
@@ -353,11 +353,14 @@ async fn main() -> Result<()> {
             if show_headers {
                 println!(
                     "HTTP {} ({} ms, encoding={})",
-                    resp.status, resp.latency_ms, resp.encoding
+                    resp.status,
+                    resp.latency_ms,
+                    sanitize_for_terminal(&resp.encoding, 128)
                 );
                 for (k, vals) in resp.headers.iter() {
+                    let sk = sanitize_for_terminal(k, 256);
                     for v in vals {
-                        println!("{k}: {v}");
+                        println!("{sk}: {}", sanitize_for_terminal(v, 4096));
                     }
                 }
                 println!();
@@ -508,14 +511,21 @@ async fn main() -> Result<()> {
             let resp = dl.fetch(&Request::get(&origin_robots)?).await?;
             let parsed = RobotsTxt::parse(resp.text());
             let allowed = parsed.is_allowed_url(&user_agent, &target);
-            println!("robots.txt URL: {origin_robots} (HTTP {})", resp.status);
-            println!("User-Agent: {user_agent}");
-            println!("Allowed for {target}: {allowed}");
+            println!(
+                "robots.txt URL: {} (HTTP {})",
+                sanitize_for_terminal(&origin_robots, 512),
+                resp.status
+            );
+            println!("User-Agent: {}", sanitize_for_terminal(&user_agent, 256));
+            println!(
+                "Allowed for {}: {allowed}",
+                sanitize_for_terminal(target.as_str(), 1024)
+            );
             if let Some(delay) = parsed.crawl_delay(&user_agent) {
                 println!("Crawl-delay: {:?}", delay);
             }
             for sm in parsed.sitemaps() {
-                println!("Sitemap: {sm}");
+                println!("Sitemap: {}", sanitize_for_terminal(sm, 1024));
             }
         }
         Commands::Export {
@@ -583,17 +593,18 @@ async fn main() -> Result<()> {
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&det)?);
             } else if let Some(d) = det {
+                let ev: Vec<String> = d.evidence.iter().map(|e| sanitize_for_terminal(e, 256)).collect();
                 println!(
                     "Blocker detected: vendor={} category={:?} confidence={:?}\nReason: {}\nEvidence: {}\nRecommended action: {:?}",
                     d.vendor.as_str(),
                     d.category,
                     d.confidence,
-                    d.reason,
-                    d.evidence.join(", "),
+                    sanitize_for_terminal(&d.reason, 512),
+                    ev.join(", "),
                     d.recommended_action
                 );
                 if let Some(ray) = d.ray_id {
-                    println!("Ray / Request ID: {ray}");
+                    println!("Ray / Request ID: {}", sanitize_for_terminal(&ray, 256));
                 }
                 if let Some(ra) = d.retry_after_secs {
                     println!("Retry-After: {ra}s");
@@ -611,7 +622,8 @@ async fn main() -> Result<()> {
             if readable {
                 let doc = resp.readable();
                 if let Some(title) = doc.title {
-                    println!("<!-- title: {title} | words: {} -->", doc.word_count);
+                    let safe_title = sanitize_for_terminal(&title, 512).replace("-->", "-- >");
+                    println!("<!-- title: {safe_title} | words: {} -->", doc.word_count);
                 }
                 println!("{}", doc.markdown);
             } else {
@@ -771,10 +783,10 @@ async fn load_response(target: &str, allow_private: bool) -> Result<Response> {
 fn run_shell(resp: &Response) -> Result<()> {
     println!(
         "RustScrapy Shell — {} (HTTP {}, {} bytes, encoding={})",
-        resp.url,
+        sanitize_for_terminal(resp.url.as_str(), 1024),
         resp.status,
         resp.body.len(),
-        resp.encoding
+        sanitize_for_terminal(&resp.encoding, 128)
     );
     println!(
         "Commands: css <expr> | xpath <expr> | json <expr> | re <pat> | links | md | readable | meta | forms | blockers | headers | status | text [N] | help | quit"
@@ -814,7 +826,11 @@ fn run_shell(resp: &Response) -> Result<()> {
             "links" => match LinkExtractor::default().extract_links(resp) {
                 Ok(links) => {
                     for l in links {
-                        println!("{}  [{}]", l.url, l.text);
+                        println!(
+                            "{}  [{}]",
+                            sanitize_for_terminal(l.url.as_str(), 1024),
+                            sanitize_for_terminal(&l.text, 256)
+                        );
                     }
                 }
                 Err(err) => println!("error: {err}"),
@@ -840,20 +856,21 @@ fn run_shell(resp: &Response) -> Result<()> {
                     d.vendor.as_str(),
                     d.category,
                     d.recommended_action,
-                    d.reason
+                    sanitize_for_terminal(&d.reason, 512)
                 ),
                 None => println!("No blocker detected."),
             },
             "headers" => {
                 for (k, vs) in resp.headers.iter() {
-                    println!("{k}: {}", vs.join(", "));
+                    let vals: Vec<String> = vs.iter().map(|v| sanitize_for_terminal(v, 4096)).collect();
+                    println!("{}: {}", sanitize_for_terminal(k, 256), vals.join(", "));
                 }
             }
             "status" => println!("{}", resp.status),
             "text" => {
                 let n: usize = arg.trim().parse().unwrap_or(500);
                 let snippet: String = resp.text().chars().take(n).collect();
-                println!("{snippet}");
+                println!("{}", sanitize_for_terminal(&snippet, n));
             }
             "help" => {
                 println!(
@@ -873,7 +890,7 @@ fn print_values(vals: &[String]) {
         println!("(0 matches)");
     } else {
         for (i, v) in vals.iter().enumerate() {
-            println!("[{i}] {v}");
+            println!("[{i}] {}", sanitize_for_terminal(v, 4096));
         }
     }
 }

@@ -21,6 +21,7 @@ pub mod markdown;
 pub mod metadata;
 pub mod retry;
 pub mod robots;
+pub mod sanitize;
 pub mod schema;
 pub mod security;
 pub mod selector;
@@ -47,6 +48,7 @@ pub use markdown::{ReadableDocument, extract_readable, html_to_markdown};
 pub use metadata::{PageMetadata, extract_metadata};
 pub use retry::RetryPolicy;
 pub use robots::RobotsTxt;
+pub use sanitize::{compile_bounded_regex, sanitize_for_terminal};
 pub use schema::validate_json_schema;
 pub use security::{
     BlockedUrlRecord, ChallengeConfidence, ChallengeDetection, ChallengeKind, ChallengePolicy, ChallengeVendor,

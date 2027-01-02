@@ -7,7 +7,7 @@ use std::io::Cursor;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use regex::Regex;
-use rustscrapy_core::http::{DEFAULT_MAX_DECOMPRESSED_BYTES, decompress_gzip_bounded};
+use rustscrapy_core::http::decompress_gzip_bounded;
 use rustscrapy_core::{
     DeclarativeSpiderSpec, FieldExtractor, Item, LinkExtractor, Request, Response, Settings, SpiderKind,
     extract_helpers,
@@ -15,6 +15,11 @@ use rustscrapy_core::{
 use serde_json::Value;
 
 use crate::error::{EngineError, Result};
+
+/// Default cap for decompressed sitemap XML payloads (16 MiB, matching `Settings::default().max_response_bytes`).
+const DEFAULT_MAX_SITEMAP_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum `<loc>` entries extracted from a single sitemap document.
+const MAX_SITEMAP_LOCS: usize = 50_000;
 
 /// Boxed callback mapping a downloaded response to extracted items.
 pub type ItemExtractor = Box<dyn Fn(&Response) -> Result<Vec<Item>> + Send + Sync>;
@@ -217,7 +222,7 @@ impl Spider for SitemapSpider {
             let items = (self.parser)(response)?;
             return Ok(items.into_iter().map(SpiderOutput::Item).collect());
         }
-        let xml_bytes = maybe_decompress_sitemap(response)?;
+        let xml_bytes = maybe_decompress_sitemap(response, DEFAULT_MAX_SITEMAP_BYTES)?;
         let (sub_sitemaps, urls) = parse_sitemap_xml(&xml_bytes)?;
         let mut out = Vec::new();
         for sm in sub_sitemaps {
@@ -240,11 +245,17 @@ impl Spider for SitemapSpider {
     }
 }
 
-fn maybe_decompress_sitemap(response: &Response) -> Result<Vec<u8>> {
+fn maybe_decompress_sitemap(response: &Response, max_bytes: usize) -> Result<Vec<u8>> {
     let raw = response.body.as_ref();
     let is_gz = response.url.path().ends_with(".gz") || raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b;
     if is_gz {
-        Ok(decompress_gzip_bounded(raw, DEFAULT_MAX_DECOMPRESSED_BYTES)?)
+        Ok(decompress_gzip_bounded(raw, max_bytes)?)
+    } else if raw.len() > max_bytes {
+        Err(EngineError::Core(rustscrapy_core::RustScrapyError::LimitExceeded {
+            resource: "sitemap_bytes",
+            actual: raw.len(),
+            max: max_bytes,
+        }))
     } else {
         Ok(raw.to_vec())
     }
@@ -275,8 +286,14 @@ fn parse_sitemap_xml(bytes: &[u8]) -> Result<(Vec<String>, Vec<String>)> {
                 _ => {}
             },
             Ok(Event::Text(e)) if in_loc => {
+                if sitemaps.len().saturating_add(urls.len()) >= MAX_SITEMAP_LOCS {
+                    break;
+                }
                 let txt = e.as_ref();
-                let clean = txt.trim().to_string();
+                let unescaped = quick_xml::escape::unescape(txt)
+                    .map(|c| c.into_owned())
+                    .unwrap_or_else(|_| txt.to_string());
+                let clean = unescaped.trim().to_string();
                 if !clean.is_empty() {
                     if in_sitemap {
                         sitemaps.push(clean);
@@ -565,7 +582,12 @@ impl Spider for DeclarativeSpider {
     fn parse(&self, response: &Response) -> Result<Vec<SpiderOutput>> {
         match self.spec.kind {
             SpiderKind::Sitemap if response.request.callback == "sitemap" => {
-                let bytes = maybe_decompress_sitemap(response)?;
+                let max_bytes = self
+                    .spec
+                    .settings
+                    .as_ref()
+                    .map_or(DEFAULT_MAX_SITEMAP_BYTES, |s| s.max_response_bytes);
+                let bytes = maybe_decompress_sitemap(response, max_bytes)?;
                 let (subs, urls) = parse_sitemap_xml(&bytes)?;
                 let mut out = Vec::new();
                 for s in subs {
@@ -703,7 +725,7 @@ fn compile_regexes(patterns: &[String]) -> Result<Vec<Regex>> {
     patterns
         .iter()
         .map(|p| {
-            Regex::new(p).map_err(|err| {
+            rustscrapy_core::sanitize::compile_bounded_regex(p).map_err(|err| {
                 EngineError::Core(rustscrapy_core::RustScrapyError::InvalidSelector {
                     kind: "regex",
                     expr: p.clone(),

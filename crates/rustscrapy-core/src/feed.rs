@@ -179,11 +179,20 @@ fn encode_xml(items: &[Item]) -> Result<Vec<u8>> {
             writer
                 .write_event(Event::Start(BytesStart::new(tag.as_str())))
                 .map_err(|err| RustScrapyError::Serialization(err.to_string()))?;
-            let text = match v {
-                Value::Null => String::new(),
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            };
+            let text = strip_xml_illegal_controls(match v {
+                Value::Null => "",
+                Value::String(s) => s.as_str(),
+                other => {
+                    let owned = other.to_string();
+                    writer
+                        .write_event(Event::Text(BytesText::new(&strip_xml_illegal_controls(&owned))))
+                        .map_err(|err| RustScrapyError::Serialization(err.to_string()))?;
+                    writer
+                        .write_event(Event::End(BytesEnd::new(tag.as_str())))
+                        .map_err(|err| RustScrapyError::Serialization(err.to_string()))?;
+                    continue;
+                }
+            });
             writer
                 .write_event(Event::Text(BytesText::new(&text)))
                 .map_err(|err| RustScrapyError::Serialization(err.to_string()))?;
@@ -199,6 +208,17 @@ fn encode_xml(items: &[Item]) -> Result<Vec<u8>> {
         .write_event(Event::End(BytesEnd::new("items")))
         .map_err(|err| RustScrapyError::Serialization(err.to_string()))?;
     Ok(writer.into_inner())
+}
+
+fn strip_xml_illegal_controls(raw: &str) -> String {
+    raw.chars()
+        .filter(|&ch| {
+            matches!(ch, '\u{09}' | '\u{0A}' | '\u{0D}')
+                || ('\u{20}'..='\u{D7FF}').contains(&ch)
+                || ('\u{E000}'..='\u{FFFD}').contains(&ch)
+                || ('\u{10000}'..='\u{10FFFF}').contains(&ch)
+        })
+        .collect()
 }
 
 fn sanitize_xml_tag(raw: &str) -> String {
@@ -274,5 +294,15 @@ mod tests {
 
         let md = String::from_utf8(encode_items(&items, FeedFormat::Markdown).expect("md")).expect("utf8");
         assert!(md.contains("Async \\| Tokio"));
+    }
+
+    #[test]
+    fn encode_xml_strips_illegal_xml10_controls() {
+        let items = vec![Item::new().with("title", "Good\x00\x07\x0b\x0c\x1f\t\nTitle")];
+        let xml = String::from_utf8(encode_items(&items, FeedFormat::Xml).expect("xml")).expect("utf8");
+        assert!(xml.contains("<title>Good\t\nTitle</title>"));
+        assert!(!xml.contains('\x00'));
+        assert!(!xml.contains('\x07'));
+        assert!(!xml.contains('\x0b'));
     }
 }

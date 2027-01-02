@@ -9,6 +9,8 @@ use url::Url;
 pub const MAX_ROBOTS_BYTES: usize = 512 * 1024;
 /// Maximum rules retained per `robots.txt` to prevent denial-of-service.
 pub const MAX_ROBOTS_RULES: usize = 4096;
+/// Maximum byte length of a single Allow/Disallow rule pattern.
+pub const MAX_ROBOTS_PATTERN_BYTES: usize = 2048;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct RobotRule {
@@ -76,6 +78,7 @@ impl RobotsTxt {
                     last_was_agent = false;
                     if let Some(g) = current.as_mut()
                         && !value.is_empty()
+                        && value.len() <= MAX_ROBOTS_PATTERN_BYTES
                         && rule_count < MAX_ROBOTS_RULES
                     {
                         g.rules.push(RobotRule {
@@ -180,9 +183,7 @@ impl RobotsTxt {
             for agent in &group.agents {
                 if agent == "*" {
                     is_wild = true;
-                } else if !agent.is_empty()
-                    && (product_token.starts_with(agent.as_str()) || ua.contains(agent.as_str()))
-                {
+                } else if !agent.is_empty() && product_token.starts_with(agent.as_str()) {
                     matched_len = matched_len.max(agent.len());
                 }
             }
@@ -244,14 +245,7 @@ pub fn robots_pattern_matches(pattern: &str, path: &str) -> bool {
 }
 
 fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
+    &s[..crate::sanitize::floor_char_boundary(s, max_bytes)]
 }
 
 #[cfg(test)]
@@ -295,6 +289,21 @@ mod tests {
     fn empty_disallow_allows_all() {
         let robots = RobotsTxt::parse("User-agent: *\nDisallow:\n");
         assert!(robots.is_allowed("AnyBot", "/anything"));
+    }
+
+    #[test]
+    fn product_token_match_and_pattern_cap() {
+        let robots = RobotsTxt::parse("User-agent: *\nDisallow: /private/\n\nUser-agent: OtherBot\nAllow: /private/\n");
+        // "OtherBot" appearing only in a comment does not match product token "RustScrapy".
+        assert!(!robots.is_allowed("RustScrapy/0.1 (compatible; OtherBot)", "/private/x"));
+        assert!(robots.is_allowed("OtherBot/1.0", "/private/x"));
+
+        let oversized = format!(
+            "User-agent: *\nDisallow: /{}\n",
+            "a".repeat(MAX_ROBOTS_PATTERN_BYTES + 10)
+        );
+        let parsed = RobotsTxt::parse(&oversized);
+        assert!(parsed.is_allowed("RustScrapy/0.1", "/anything"));
     }
 }
 

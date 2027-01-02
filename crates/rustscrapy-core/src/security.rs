@@ -94,13 +94,7 @@ impl SecurityPolicy {
             Some(Host::Ipv6(ip)) => self.validate_ip(IpAddr::V6(ip), s)?,
             Some(Host::Domain(domain)) => {
                 let d = domain.trim_end_matches('.').to_ascii_lowercase();
-                if !self.allow_private_ips
-                    && (d == "localhost"
-                        || d.ends_with(".localhost")
-                        || d.ends_with(".local")
-                        || d.ends_with(".internal")
-                        || d == "metadata.google.internal")
-                {
+                if !self.allow_private_ips && is_blocked_hostname(&d) {
                     return Err(RustScrapyError::SecurityBlocked {
                         target: s.to_string(),
                         reason: format!("private/local hostname '{d}' blocked"),
@@ -140,6 +134,24 @@ pub fn is_non_public_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// Returns `true` if a lowercased, trailing-dot-trimmed hostname targets local/metadata space.
+pub fn is_blocked_hostname(host: &str) -> bool {
+    let d = host.trim_end_matches('.').to_ascii_lowercase();
+    d == "localhost"
+        || d.ends_with(".localhost")
+        || d == "localhost.localdomain"
+        || d.ends_with(".localdomain")
+        || d.ends_with(".local")
+        || d.ends_with(".internal")
+        || d.ends_with(".arpa")
+        || d == "metadata.google.internal"
+        || d == "metadata.goog"
+        || d == "metadata"
+        || d == "instance-data"
+        || d == "ip6-localhost"
+        || d == "ip6-loopback"
+}
+
 fn is_non_public_ipv4(ip: Ipv4Addr) -> bool {
     let oct = ip.octets();
     ip.is_private()
@@ -151,6 +163,8 @@ fn is_non_public_ipv4(ip: Ipv4Addr) -> bool {
         || ip.is_unspecified()
         || oct[0] == 0
         || (oct[0] == 100 && (64..=127).contains(&oct[1]))
+        || (oct[0] == 192 && oct[1] == 0 && oct[2] == 0)
+        || (oct[0] == 192 && oct[1] == 88 && oct[2] == 99)
         || (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19))
         || oct[0] >= 240
 }
@@ -160,9 +174,36 @@ fn is_non_public_ipv6(ip: Ipv6Addr) -> bool {
         return is_non_public_ipv4(mapped);
     }
     let segs = ip.segments();
+    // 6to4 (2002::/16): extract embedded IPv4 address and enforce IPv4 SSRF checks.
+    if segs[0] == 0x2002 {
+        let hi = segs[1].to_be_bytes();
+        let lo = segs[2].to_be_bytes();
+        let embedded = Ipv4Addr::new(hi[0], hi[1], lo[0], lo[1]);
+        return is_non_public_ipv4(embedded);
+    }
+    let is_v4_compat = segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0;
+    let is_nat64_well_known =
+        segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0;
+    let is_nat64_local = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001;
+    let is_siit_v4_translated =
+        segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0xffff && segs[5] == 0;
+    let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
+    let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
+    let is_discard_only = segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
+    let is_benchmark = segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0;
+    let is_orchid = segs[0] == 0x2001 && ((segs[1] & 0xfff0) == 0x0010 || (segs[1] & 0xfff0) == 0x0020);
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
+        || is_v4_compat
+        || is_nat64_well_known
+        || is_nat64_local
+        || is_siit_v4_translated
+        || is_teredo
+        || is_site_local
+        || is_discard_only
+        || is_benchmark
+        || is_orchid
         || (segs[0] & 0xfe00) == 0xfc00
         || (segs[0] & 0xffc0) == 0xfe80
         || (segs[0] == 0x2001 && segs[1] == 0x0db8)
@@ -453,11 +494,7 @@ pub fn detect_challenge(resp: &Response) -> Option<ChallengeDetection> {
     // 7. Bounded body signature inspection on challenge/block status codes (403, 503, 202).
     if matches!(resp.status, 403 | 503 | 202) {
         let text = resp.text();
-        let max_scan = text.len().min(16_384);
-        let mut end = max_scan;
-        while end > 0 && !text.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = crate::sanitize::floor_char_boundary(text, 16_384);
         let lower = text[..end].to_ascii_lowercase();
 
         const BODY_SIGNATURES: &[(
@@ -705,6 +742,28 @@ mod tests {
             "http://[::ffff:127.0.0.1]/",
             "http://[fd00:ec2::254]/",
             "http://metadata.google.internal/",
+            "http://metadata.goog/",
+            "http://metadata/",
+            "http://instance-data/",
+            "http://localhost.localdomain/",
+            "http://svc.localdomain/",
+            "http://1.0.0.127.in-addr.arpa/",
+            "http://ip6-localhost/",
+            "http://ip6-loopback/",
+            "http://192.0.0.1/",
+            "http://192.88.99.1/",
+            "http://[::127.0.0.1]/",
+            "http://[64:ff9b::127.0.0.1]/",
+            "http://[64:ff9b:1::1]/",
+            "http://[::ffff:0:127.0.0.1]/",
+            "http://[2002:7f00:0001::]/",
+            "http://[2002:a9fe:a9fe::]/",
+            "http://[2001:0::1]/",
+            "http://[fec0::1]/",
+            "http://[100::1]/",
+            "http://[2001:2::1]/",
+            "http://[2001:10::1]/",
+            "http://[2001:20::1]/",
             "http://user:pass@example.com/",
         ] {
             let parsed = Url::parse(url).expect("parse");

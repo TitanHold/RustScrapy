@@ -16,6 +16,8 @@
 //!   `true()`, `false()`, `name()`, `local-name()`, `number()`, `sum()`
 //! - Bounded step and recursion limits to defend against pathological expressions.
 
+use std::collections::HashSet;
+
 use ego_tree::NodeRef;
 use scraper::{Html, Node};
 
@@ -750,7 +752,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum XNode {
     Node(ego_tree::NodeId),
     Attr(String),
@@ -793,10 +795,12 @@ impl<'a> EvalCtx<'a> {
             }
             Expr::Union(items) => {
                 let mut combined = Vec::new();
+                let mut seen = HashSet::new();
                 for item in items {
                     if let XVal::Nodes(ns) = self.eval_expr(item, ctx_val, pos, size)? {
                         for n in ns {
-                            if !combined.contains(&n) {
+                            self.tick()?;
+                            if seen.insert(n.clone()) {
                                 combined.push(n);
                             }
                         }
@@ -832,12 +836,12 @@ impl<'a> EvalCtx<'a> {
                     _ => {
                         let rv = self.eval_expr(rhs, ctx_val, pos, size)?;
                         Ok(match op {
-                            BinOp::Eq => XVal::Bool(self.compare(&lv, &rv, |a, b| a == b, |a, b| a == b)),
-                            BinOp::Ne => XVal::Bool(self.compare(&lv, &rv, |a, b| a != b, |a, b| a != b)),
-                            BinOp::Lt => XVal::Bool(self.compare_num(&lv, &rv, |a, b| a < b)),
-                            BinOp::Le => XVal::Bool(self.compare_num(&lv, &rv, |a, b| a <= b)),
-                            BinOp::Gt => XVal::Bool(self.compare_num(&lv, &rv, |a, b| a > b)),
-                            BinOp::Ge => XVal::Bool(self.compare_num(&lv, &rv, |a, b| a >= b)),
+                            BinOp::Eq => XVal::Bool(self.compare(&lv, &rv, |a, b| a == b, |a, b| a == b)?),
+                            BinOp::Ne => XVal::Bool(self.compare(&lv, &rv, |a, b| a != b, |a, b| a != b)?),
+                            BinOp::Lt => XVal::Bool(self.compare_num(&lv, &rv, |a, b| a < b)?),
+                            BinOp::Le => XVal::Bool(self.compare_num(&lv, &rv, |a, b| a <= b)?),
+                            BinOp::Gt => XVal::Bool(self.compare_num(&lv, &rv, |a, b| a > b)?),
+                            BinOp::Ge => XVal::Bool(self.compare_num(&lv, &rv, |a, b| a >= b)?),
                             BinOp::Add => XVal::Number(self.to_number(&lv) + self.to_number(&rv)),
                             BinOp::Sub => XVal::Number(self.to_number(&lv) - self.to_number(&rv)),
                             BinOp::Or | BinOp::And => unreachable!(),
@@ -857,12 +861,14 @@ impl<'a> EvalCtx<'a> {
                 let mut current = start;
                 for step in &path.steps {
                     let mut next = Vec::new();
+                    let mut seen = HashSet::new();
                     for node in &current {
                         self.tick()?;
-                        let step_nodes = self.select_step_nodes(node, step);
+                        let step_nodes = self.select_step_nodes(node, step)?;
                         let filtered = self.apply_predicates(step_nodes, &step.predicates)?;
                         for item in filtered {
-                            if !next.contains(&item) {
+                            self.tick()?;
+                            if seen.insert(item.clone()) {
                                 next.push(item);
                             }
                         }
@@ -896,77 +902,102 @@ impl<'a> EvalCtx<'a> {
         Ok(nodes)
     }
 
-    fn select_step_nodes(&self, current: &XNode, step: &Step) -> Vec<XNode> {
+    fn select_step_nodes(&mut self, current: &XNode, step: &Step) -> Result<Vec<XNode>> {
         let XNode::Node(id) = current else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let Some(nr) = self.doc.tree.get(*id) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
+        let mut out = Vec::new();
         match step.axis {
             Axis::SelfNode => {
                 if self.matches_test(&nr, &step.test) {
-                    vec![XNode::Node(nr.id())]
-                } else {
-                    Vec::new()
+                    out.push(XNode::Node(nr.id()));
                 }
             }
-            Axis::Parent => nr
-                .parent()
-                .filter(|p| self.matches_test(p, &step.test))
-                .map(|p| vec![XNode::Node(p.id())])
-                .unwrap_or_default(),
-            Axis::Child => nr
-                .children()
-                .filter(|c| self.matches_test(c, &step.test))
-                .map(|c| XNode::Node(c.id()))
-                .collect(),
-            Axis::Descendant => nr
-                .descendants()
-                .skip(1)
-                .filter(|d| self.matches_test(d, &step.test))
-                .map(|d| XNode::Node(d.id()))
-                .collect(),
-            Axis::DescendantOrSelf => nr
-                .descendants()
-                .filter(|d| self.matches_test(d, &step.test))
-                .map(|d| XNode::Node(d.id()))
-                .collect(),
-            Axis::Ancestor => nr
-                .ancestors()
-                .filter(|a| self.matches_test(a, &step.test))
-                .map(|a| XNode::Node(a.id()))
-                .collect(),
-            Axis::AncestorOrSelf => std::iter::once(nr)
-                .chain(nr.ancestors())
-                .filter(|a| self.matches_test(a, &step.test))
-                .map(|a| XNode::Node(a.id()))
-                .collect(),
-            Axis::FollowingSibling => nr
-                .next_siblings()
-                .filter(|s| self.matches_test(s, &step.test))
-                .map(|s| XNode::Node(s.id()))
-                .collect(),
-            Axis::PrecedingSibling => nr
-                .prev_siblings()
-                .filter(|s| self.matches_test(s, &step.test))
-                .map(|s| XNode::Node(s.id()))
-                .collect(),
+            Axis::Parent => {
+                if let Some(p) = nr.parent().filter(|p| self.matches_test(p, &step.test)) {
+                    out.push(XNode::Node(p.id()));
+                }
+            }
+            Axis::Child => {
+                for c in nr.children() {
+                    self.tick()?;
+                    if self.matches_test(&c, &step.test) {
+                        out.push(XNode::Node(c.id()));
+                    }
+                }
+            }
+            Axis::Descendant => {
+                for d in nr.descendants().skip(1) {
+                    self.tick()?;
+                    if self.matches_test(&d, &step.test) {
+                        out.push(XNode::Node(d.id()));
+                    }
+                }
+            }
+            Axis::DescendantOrSelf => {
+                for d in nr.descendants() {
+                    self.tick()?;
+                    if self.matches_test(&d, &step.test) {
+                        out.push(XNode::Node(d.id()));
+                    }
+                }
+            }
+            Axis::Ancestor => {
+                for a in nr.ancestors() {
+                    self.tick()?;
+                    if self.matches_test(&a, &step.test) {
+                        out.push(XNode::Node(a.id()));
+                    }
+                }
+            }
+            Axis::AncestorOrSelf => {
+                for a in std::iter::once(nr).chain(nr.ancestors()) {
+                    self.tick()?;
+                    if self.matches_test(&a, &step.test) {
+                        out.push(XNode::Node(a.id()));
+                    }
+                }
+            }
+            Axis::FollowingSibling => {
+                for s in nr.next_siblings() {
+                    self.tick()?;
+                    if self.matches_test(&s, &step.test) {
+                        out.push(XNode::Node(s.id()));
+                    }
+                }
+            }
+            Axis::PrecedingSibling => {
+                for s in nr.prev_siblings() {
+                    self.tick()?;
+                    if self.matches_test(&s, &step.test) {
+                        out.push(XNode::Node(s.id()));
+                    }
+                }
+            }
             Axis::Attribute => {
                 let Some(el) = nr.value().as_element() else {
-                    return Vec::new();
+                    return Ok(Vec::new());
                 };
                 match &step.test {
-                    NodeTest::Any => el.attrs().map(|(_, v)| XNode::Attr(v.to_string())).collect(),
-                    NodeTest::Tag(attr_name) => el
-                        .attrs()
-                        .find(|(k, _)| k.eq_ignore_ascii_case(attr_name))
-                        .map(|(_, v)| vec![XNode::Attr(v.to_string())])
-                        .unwrap_or_default(),
-                    _ => Vec::new(),
+                    NodeTest::Any => {
+                        for (_, v) in el.attrs() {
+                            self.tick()?;
+                            out.push(XNode::Attr(v.to_string()));
+                        }
+                    }
+                    NodeTest::Tag(attr_name) => {
+                        if let Some((_, v)) = el.attrs().find(|(k, _)| k.eq_ignore_ascii_case(attr_name)) {
+                            out.push(XNode::Attr(v.to_string()));
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
+        Ok(out)
     }
 
     fn matches_test(&self, nr: &NodeRef<'_, Node>, test: &NodeTest) -> bool {
@@ -1225,46 +1256,93 @@ impl<'a> EvalCtx<'a> {
     }
 
     fn compare(
-        &self,
+        &mut self,
         lv: &XVal,
         rv: &XVal,
         str_cmp: impl Fn(&str, &str) -> bool,
         num_cmp: impl Fn(f64, f64) -> bool,
-    ) -> bool {
-        match (lv, rv) {
-            (XVal::Nodes(ln), XVal::Nodes(rn)) => ln
-                .iter()
-                .any(|a| rn.iter().any(|b| str_cmp(&self.xnode_string(a), &self.xnode_string(b)))),
-            (XVal::Nodes(ln), XVal::String(rs)) => ln.iter().any(|a| str_cmp(&self.xnode_string(a), rs)),
-            (XVal::String(ls), XVal::Nodes(rn)) => rn.iter().any(|b| str_cmp(ls, &self.xnode_string(b))),
-            (XVal::Nodes(ln), XVal::Number(rn)) => ln
-                .iter()
-                .any(|a| num_cmp(self.xnode_string(a).trim().parse::<f64>().unwrap_or(f64::NAN), *rn)),
-            (XVal::Number(ln), XVal::Nodes(rn)) => rn
-                .iter()
-                .any(|b| num_cmp(*ln, self.xnode_string(b).trim().parse::<f64>().unwrap_or(f64::NAN))),
+    ) -> Result<bool> {
+        Ok(match (lv, rv) {
+            (XVal::Nodes(ln), XVal::Nodes(rn)) => {
+                for a in ln {
+                    let sa = self.xnode_string(a);
+                    for b in rn {
+                        self.tick()?;
+                        if str_cmp(&sa, &self.xnode_string(b)) {
+                            return Ok(true);
+                        }
+                    }
+                }
+                false
+            }
+            (XVal::Nodes(ln), XVal::String(rs)) => {
+                for a in ln {
+                    self.tick()?;
+                    if str_cmp(&self.xnode_string(a), rs) {
+                        return Ok(true);
+                    }
+                }
+                false
+            }
+            (XVal::String(ls), XVal::Nodes(rn)) => {
+                for b in rn {
+                    self.tick()?;
+                    if str_cmp(ls, &self.xnode_string(b)) {
+                        return Ok(true);
+                    }
+                }
+                false
+            }
+            (XVal::Nodes(ln), XVal::Number(rn)) => {
+                for a in ln {
+                    self.tick()?;
+                    if num_cmp(self.xnode_string(a).trim().parse::<f64>().unwrap_or(f64::NAN), *rn) {
+                        return Ok(true);
+                    }
+                }
+                false
+            }
+            (XVal::Number(ln), XVal::Nodes(rn)) => {
+                for b in rn {
+                    self.tick()?;
+                    if num_cmp(*ln, self.xnode_string(b).trim().parse::<f64>().unwrap_or(f64::NAN)) {
+                        return Ok(true);
+                    }
+                }
+                false
+            }
             (XVal::Number(ln), XVal::Number(rn)) => num_cmp(*ln, *rn),
             (XVal::Bool(lb), XVal::Bool(rb)) => {
                 str_cmp(if *lb { "true" } else { "false" }, if *rb { "true" } else { "false" })
             }
             _ => str_cmp(&self.to_string(lv), &self.to_string(rv)),
-        }
+        })
     }
 
-    fn compare_num(&self, lv: &XVal, rv: &XVal, num_cmp: impl Fn(f64, f64) -> bool) -> bool {
-        match (lv, rv) {
+    fn compare_num(&mut self, lv: &XVal, rv: &XVal, num_cmp: impl Fn(f64, f64) -> bool) -> Result<bool> {
+        Ok(match (lv, rv) {
             (XVal::Nodes(ln), other) => {
                 let r = self.to_number(other);
-                ln.iter()
-                    .any(|a| num_cmp(self.xnode_string(a).trim().parse::<f64>().unwrap_or(f64::NAN), r))
+                for a in ln {
+                    self.tick()?;
+                    if num_cmp(self.xnode_string(a).trim().parse::<f64>().unwrap_or(f64::NAN), r) {
+                        return Ok(true);
+                    }
+                }
+                false
             }
             (other, XVal::Nodes(rn)) => {
                 let l = self.to_number(other);
-                rn.iter()
-                    .any(|b| num_cmp(l, self.xnode_string(b).trim().parse::<f64>().unwrap_or(f64::NAN)))
+                for b in rn {
+                    self.tick()?;
+                    if num_cmp(l, self.xnode_string(b).trim().parse::<f64>().unwrap_or(f64::NAN)) {
+                        return Ok(true);
+                    }
+                }
+                false
             }
             _ => num_cmp(self.to_number(lv), self.to_number(rv)),
-        }
+        })
     }
 }
 
