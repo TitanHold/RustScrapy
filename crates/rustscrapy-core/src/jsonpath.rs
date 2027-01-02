@@ -17,6 +17,10 @@ use crate::error::{Result, RustScrapyError};
 
 /// Maximum evaluation steps per JSONPath query.
 pub const MAX_JSONPATH_STEPS: usize = 100_000;
+/// Maximum byte length of a JSONPath/JSON Pointer expression.
+pub const MAX_JSONPATH_LEN: usize = 4096;
+/// Maximum segment/recursion nesting depth in a JSONPath query.
+pub const MAX_JSONPATH_DEPTH: usize = 64;
 
 /// Evaluates either a JSON Pointer (`/a/b`) or JSONPath (`$.a.b[*]`) against `root`.
 pub fn eval_json<'a>(root: &'a Value, expr: &str) -> Result<Vec<&'a Value>> {
@@ -26,6 +30,13 @@ pub fn eval_json<'a>(root: &'a Value, expr: &str) -> Result<Vec<&'a Value>> {
             kind: "json",
             expr: expr.to_string(),
             reason: "empty expression".to_string(),
+        });
+    }
+    if trimmed.len() > MAX_JSONPATH_LEN {
+        return Err(RustScrapyError::LimitExceeded {
+            resource: "jsonpath_length",
+            actual: trimmed.len(),
+            max: MAX_JSONPATH_LEN,
         });
     }
     if trimmed.starts_with('/') {
@@ -64,25 +75,37 @@ pub fn eval_json<'a>(root: &'a Value, expr: &str) -> Result<Vec<&'a Value>> {
                             .unwrap_or(len) as usize;
                         if s < e {
                             for item in &arr[s..e] {
+                                tick(&mut steps, trimmed)?;
                                 next.push(item);
                             }
                         }
                     }
                 }
                 Seg::Wildcard => match val {
-                    Value::Array(arr) => next.extend(arr.iter()),
-                    Value::Object(map) => next.extend(map.values()),
+                    Value::Array(arr) => {
+                        for item in arr {
+                            tick(&mut steps, trimmed)?;
+                            next.push(item);
+                        }
+                    }
+                    Value::Object(map) => {
+                        for item in map.values() {
+                            tick(&mut steps, trimmed)?;
+                            next.push(item);
+                        }
+                    }
                     _ => {}
                 },
                 Seg::RecursiveKey(k) => {
-                    collect_recursive_key(val, k, &mut next, &mut steps, trimmed)?;
+                    collect_recursive_key(val, k, &mut next, &mut steps, 0, trimmed)?;
                 }
                 Seg::RecursiveWildcard => {
-                    collect_recursive_all(val, &mut next, &mut steps, trimmed)?;
+                    collect_recursive_all(val, &mut next, &mut steps, 0, trimmed)?;
                 }
                 Seg::Filter(filter) => match val {
                     Value::Array(arr) => {
                         for item in arr {
+                            tick(&mut steps, trimmed)?;
                             if eval_filter(item, filter) {
                                 next.push(item);
                             }
@@ -126,8 +149,16 @@ fn collect_recursive_key<'a>(
     key: &str,
     out: &mut Vec<&'a Value>,
     steps: &mut usize,
+    depth: usize,
     expr: &str,
 ) -> Result<()> {
+    if depth > MAX_JSONPATH_DEPTH {
+        return Err(RustScrapyError::LimitExceeded {
+            resource: "jsonpath_depth",
+            actual: depth,
+            max: MAX_JSONPATH_DEPTH,
+        });
+    }
     tick(steps, expr)?;
     match val {
         Value::Object(map) => {
@@ -135,12 +166,12 @@ fn collect_recursive_key<'a>(
                 out.push(found);
             }
             for child in map.values() {
-                collect_recursive_key(child, key, out, steps, expr)?;
+                collect_recursive_key(child, key, out, steps, depth + 1, expr)?;
             }
         }
         Value::Array(arr) => {
             for child in arr {
-                collect_recursive_key(child, key, out, steps, expr)?;
+                collect_recursive_key(child, key, out, steps, depth + 1, expr)?;
             }
         }
         _ => {}
@@ -148,19 +179,32 @@ fn collect_recursive_key<'a>(
     Ok(())
 }
 
-fn collect_recursive_all<'a>(val: &'a Value, out: &mut Vec<&'a Value>, steps: &mut usize, expr: &str) -> Result<()> {
+fn collect_recursive_all<'a>(
+    val: &'a Value,
+    out: &mut Vec<&'a Value>,
+    steps: &mut usize,
+    depth: usize,
+    expr: &str,
+) -> Result<()> {
+    if depth > MAX_JSONPATH_DEPTH {
+        return Err(RustScrapyError::LimitExceeded {
+            resource: "jsonpath_depth",
+            actual: depth,
+            max: MAX_JSONPATH_DEPTH,
+        });
+    }
     tick(steps, expr)?;
     match val {
         Value::Object(map) => {
             for child in map.values() {
                 out.push(child);
-                collect_recursive_all(child, out, steps, expr)?;
+                collect_recursive_all(child, out, steps, depth + 1, expr)?;
             }
         }
         Value::Array(arr) => {
             for child in arr {
                 out.push(child);
-                collect_recursive_all(child, out, steps, expr)?;
+                collect_recursive_all(child, out, steps, depth + 1, expr)?;
             }
         }
         _ => {}
@@ -210,6 +254,13 @@ fn parse_jsonpath(input: &str) -> Result<Vec<Seg>> {
     }
     let mut segs = Vec::new();
     while i < bytes.len() {
+        if segs.len() >= MAX_JSONPATH_DEPTH {
+            return Err(RustScrapyError::LimitExceeded {
+                resource: "jsonpath_depth",
+                actual: segs.len() + 1,
+                max: MAX_JSONPATH_DEPTH,
+            });
+        }
         match bytes[i] {
             b'.' => {
                 if bytes.get(i + 1) == Some(&b'.') {
@@ -286,7 +337,7 @@ fn parse_bracket(input: &str, start: usize) -> Result<(Seg, usize)> {
         reason: reason.to_string(),
     };
     let rest = &input[start + 1..];
-    let close = find_matching_bracket(rest).ok_or_else(|| err("unterminated '['"))?;
+    let close = find_matching_bracket(rest)?.ok_or_else(|| err("unterminated '['"))?;
     let inside = rest[..close].trim();
     let next_i = start + 1 + close + 1;
 
@@ -321,7 +372,7 @@ fn parse_bracket(input: &str, start: usize) -> Result<(Seg, usize)> {
     Ok((Seg::Index(idx), next_i))
 }
 
-fn find_matching_bracket(s: &str) -> Option<usize> {
+fn find_matching_bracket(s: &str) -> Result<Option<usize>> {
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
     for (idx, ch) in s.char_indices() {
@@ -333,17 +384,26 @@ fn find_matching_bracket(s: &str) -> Option<usize> {
         }
         match ch {
             '\'' | '"' => quote = Some(ch),
-            '[' => depth += 1,
+            '[' => {
+                depth += 1;
+                if depth > MAX_JSONPATH_DEPTH {
+                    return Err(RustScrapyError::LimitExceeded {
+                        resource: "jsonpath_depth",
+                        actual: depth,
+                        max: MAX_JSONPATH_DEPTH,
+                    });
+                }
+            }
             ']' => {
                 if depth == 0 {
-                    return Some(idx);
+                    return Ok(Some(idx));
                 }
                 depth -= 1;
             }
             _ => {}
         }
     }
-    None
+    Ok(None)
 }
 
 fn parse_filter(raw: &str, full_expr: &str) -> Result<FilterExpr> {
@@ -497,5 +557,9 @@ mod tests {
             eval_json(&doc, "$.store.books[0:2].title").expect("ok"),
             vec![&Value::from("Rust"), &Value::from("Go")]
         );
+        let too_long = format!("$.{}", "a".repeat(MAX_JSONPATH_LEN));
+        assert!(eval_json(&doc, &too_long).is_err());
+        let too_deep = format!("${}", ".a".repeat(MAX_JSONPATH_DEPTH + 2));
+        assert!(eval_json(&doc, &too_deep).is_err());
     }
 }

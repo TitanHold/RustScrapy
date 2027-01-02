@@ -1,7 +1,6 @@
 //! Scraped `Item`, Scrapy-compatible `ItemLoader` with processors, and `FromResponse` traits.
 
 use indexmap::IndexMap;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -145,7 +144,7 @@ impl Processor {
                 }
             }
             Self::RegexReplace { pattern, replacement } => {
-                let Ok(re) = Regex::new(pattern) else {
+                let Ok(re) = crate::sanitize::compile_bounded_regex(pattern) else {
                     return values;
                 };
                 values
@@ -345,7 +344,7 @@ pub mod extract_helpers {
         if let Some(pat) = regex
             && (css.is_some() || xpath.is_some() || json.is_some())
         {
-            let re = regex::Regex::new(pat).map_err(|err| RustScrapyError::InvalidSelector {
+            let re = crate::sanitize::compile_bounded_regex(pat).map_err(|err| RustScrapyError::InvalidSelector {
                 kind: "regex",
                 expr: pat.to_string(),
                 reason: err.to_string(),

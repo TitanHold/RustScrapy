@@ -19,7 +19,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Sparkline, Table, Wrap};
 use ratatui::{Frame, Terminal};
-use rustscrapy_core::StatsSnapshot;
+use rustscrapy_core::{StatsSnapshot, sanitize_for_terminal};
 use rustscrapy_engine::CrawlControl;
 use tokio::sync::watch;
 
@@ -42,8 +42,9 @@ pub async fn run_dashboard(
                 }
                 _ = interval.tick() => {
                     let s = telemetry_rx.borrow().clone();
+                    let safe_spider = sanitize_for_terminal(&spider_name, 128);
                     println!(
-                        "[rustscrapy] spider={spider_name} elapsed={}ms req={} queue={} inflight={} items={} err={}",
+                        "[rustscrapy] spider={safe_spider} elapsed={}ms req={} queue={} inflight={} items={} err={}",
                         s.elapsed_ms,
                         s.responses_received,
                         s.queue_depth,
@@ -149,12 +150,13 @@ pub fn draw_dashboard(frame: &mut Frame<'_>, spider_name: &str, snap: &StatsSnap
                 .add_modifier(Modifier::BOLD),
         )
     };
+    let safe_spider = sanitize_for_terminal(spider_name, 128);
     let header = Paragraph::new(Line::from(vec![
         Span::styled(
             " RustScrapy Live Dashboard ",
             Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
         ),
-        Span::raw(format!("| Spider: {spider_name} | ")),
+        Span::raw(format!("| Spider: {safe_spider} | ")),
         state_span,
         Span::raw(format!(" | Elapsed: {:.1}s", snap.elapsed_ms as f64 / 1000.0)),
     ]))
@@ -211,7 +213,7 @@ pub fn draw_dashboard(frame: &mut Frame<'_>, spider_name: &str, snap: &StatsSnap
         .challenge_vendor_counts
         .iter()
         .max_by_key(|(_, c)| *c)
-        .map(|(v, c)| format!("{v}:{c}"))
+        .map(|(v, c)| format!("{}:{c}", sanitize_for_terminal(v, 64)))
         .unwrap_or_else(|| "none".to_string());
     render_kpi(
         frame,
@@ -289,8 +291,11 @@ pub fn draw_dashboard(frame: &mut Frame<'_>, spider_name: &str, snap: &StatsSnap
                 _ => Color::Cyan,
             };
             Line::from(vec![
-                Span::styled(format!("[{:5}] ", ev.level), Style::default().fg(lvl_color)),
-                Span::raw(ev.message.clone()),
+                Span::styled(
+                    format!("[{:5}] ", sanitize_for_terminal(&ev.level, 16)),
+                    Style::default().fg(lvl_color),
+                ),
+                Span::raw(sanitize_for_terminal(&ev.message, 1024)),
             ])
         })
         .collect();
@@ -302,7 +307,12 @@ pub fn draw_dashboard(frame: &mut Frame<'_>, spider_name: &str, snap: &StatsSnap
     let delay_rows: Vec<Row<'_>> = snap
         .domain_delays_ms
         .iter()
-        .map(|(dom, ms)| Row::new(vec![Cell::from(dom.clone()), Cell::from(format!("{ms}ms"))]))
+        .map(|(dom, ms)| {
+            Row::new(vec![
+                Cell::from(sanitize_for_terminal(dom, 256)),
+                Cell::from(format!("{ms}ms")),
+            ])
+        })
         .collect();
     let delays_table = Table::new(delay_rows, [Constraint::Percentage(65), Constraint::Percentage(35)])
         .block(Block::default().borders(Borders::ALL).title("AutoThrottle Delays"))
@@ -360,5 +370,35 @@ mod tests {
             assert!(rendered.contains("RustScrapy Live Dashboard"));
             assert!(rendered.contains("demo_spider"));
         }
+    }
+
+    #[test]
+    fn dashboard_sanitizes_ansi_and_bidi_from_dynamic_fields() {
+        let mut snap = StatsSnapshot::default();
+        snap.domain_delays_ms
+            .insert("ex\x1b[31mample.com\u{202E}".to_string(), 250);
+        snap.recent_events.push(CrawlEvent {
+            timestamp_unix_ms: 1,
+            level: "IN\x1b[2JFO".to_string(),
+            message: "msg\x1b]52;c;evil\x07\u{2066}ok".to_string(),
+        });
+        let backend = TestBackend::new(120, 36);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|f| draw_dashboard(f, "sp\x1b[31mider\u{202E}", &snap, 0))
+            .expect("draw");
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(!rendered.contains('\x1b'));
+        assert!(!rendered.contains('\u{202E}'));
+        assert!(!rendered.contains('\u{2066}'));
+        assert!(rendered.contains("spider"));
+        assert!(rendered.contains("example.com"));
+        assert!(rendered.contains("msgok"));
     }
 }

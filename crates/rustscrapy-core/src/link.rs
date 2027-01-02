@@ -153,7 +153,7 @@ fn compile_all(patterns: &[String]) -> Result<Vec<Regex>> {
     patterns
         .iter()
         .map(|p| {
-            Regex::new(p).map_err(|err| RustScrapyError::InvalidSelector {
+            crate::sanitize::compile_bounded_regex(p).map_err(|err| RustScrapyError::InvalidSelector {
                 kind: "regex",
                 expr: p.clone(),
                 reason: err.to_string(),

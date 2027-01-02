@@ -71,11 +71,14 @@ impl Crawler {
     /// Builds a crawler configured with the full standard Scrapy/GoScrapy middleware and pipeline stacks.
     pub fn new(settings: Settings) -> Result<Self> {
         let context = CrawlContext::new(settings.clone());
-        let downloader = Arc::new(HttpDownloader::new(
-            settings.security_policy(),
-            Duration::from_secs(settings.download_timeout_secs),
-            settings.redirect_enabled,
-        )?);
+        let downloader = Arc::new(
+            HttpDownloader::new(
+                settings.security_policy(),
+                Duration::from_secs(settings.download_timeout_secs),
+                settings.redirect_enabled,
+            )?
+            .with_allowed_domains(settings.allowed_domains.clone()),
+        );
 
         #[cfg(feature = "browser")]
         let browser: Option<Arc<dyn BrowserRenderer>> = settings
@@ -664,7 +667,9 @@ async fn process_single_request(
         )
         .await
     } else {
-        downloader.fetch(&req).await
+        downloader
+            .fetch_with_allowed_domains(&req, spider.allowed_domains())
+            .await
     };
 
     match dl_result {

@@ -96,6 +96,35 @@ pub struct CookieJar {
     cookies: Vec<Cookie>,
 }
 
+/// Validates that a cookie name and value contain no C0 control characters, CR/LF, or DEL.
+pub fn is_valid_cookie_name_value(name: &str, value: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| (0x20..=0x7E).contains(&b))
+        && value.bytes().all(|b| b >= 0x20 && b != 0x7F)
+}
+
+/// Validates a cookie `Domain=` attribute against `host` per RFC 6265 while blocking
+/// single-label TLD supercookies and `Domain=` attributes on IP-literal hosts.
+pub fn is_valid_cookie_domain(host: &str, domain_attr: &str) -> bool {
+    let h = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let cleaned = domain_attr
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if cleaned.is_empty() || !cleaned.contains('.') {
+        return false;
+    }
+    if h.parse::<std::net::IpAddr>().is_ok() || cleaned.parse::<std::net::IpAddr>().is_ok() {
+        return false;
+    }
+    h == cleaned || h.ends_with(&format!(".{cleaned}"))
+}
+
 impl CookieJar {
     /// Creates an empty cookie jar.
     pub fn new() -> Self {
@@ -109,10 +138,10 @@ impl CookieJar {
         let pair = parts.next()?.trim();
         let (raw_name, raw_val) = pair.split_once('=')?;
         let name = raw_name.trim();
-        if name.is_empty() {
+        let value = raw_val.trim();
+        if !is_valid_cookie_name_value(name, value) {
             return None;
         }
-        let value = raw_val.trim();
 
         let mut domain = host.clone();
         let mut host_only = true;
@@ -134,12 +163,14 @@ impl CookieJar {
                 match k.as_str() {
                     "domain" => {
                         let cleaned = v.trim_start_matches('.').trim_end_matches('.').to_ascii_lowercase();
-                        if !cleaned.is_empty() && (host == cleaned || host.ends_with(&format!(".{cleaned}"))) {
-                            domain = cleaned;
-                            host_only = false;
-                        } else if !cleaned.is_empty() {
-                            // Reject cookies attempting to set a foreign domain.
-                            return None;
+                        if !cleaned.is_empty() {
+                            if is_valid_cookie_domain(&host, &cleaned) {
+                                domain = cleaned;
+                                host_only = false;
+                            } else {
+                                // Reject foreign, single-label TLD supercookie, or IP-literal Domain attributes.
+                                return None;
+                            }
                         }
                     }
                     "path" => {
@@ -273,7 +304,23 @@ impl CookieJar {
             std::fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self).map_err(|err| RustScrapyError::Serialization(err.to_string()))?;
-        std::fs::write(path, json)?;
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(path)?;
+            f.write_all(json.as_bytes())?;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(path, json)?;
+        }
         Ok(())
     }
 
@@ -382,5 +429,20 @@ mod tests {
         assert_eq!(ts, Some(0));
         let ts2 = parse_http_date_unix("Wed, 21 Oct 2026 07:28:00 GMT");
         assert!(ts2.is_some_and(|v| v > 1_700_000_000));
+    }
+
+    #[test]
+    fn cookie_jar_rejects_supercookie_ip_domain_and_controls() {
+        let mut jar = CookieJar::new();
+        let now = 1_700_000_000i64;
+        let site = Url::parse("https://app.example.com/").expect("url");
+        assert!(jar.store_set_cookie(&site, "a=1; Domain=com", now).is_none());
+        assert!(jar.store_set_cookie(&site, "a=1; Domain=.com", now).is_none());
+        assert!(jar.store_set_cookie(&site, "a\r\nb=1", now).is_none());
+        assert!(jar.store_set_cookie(&site, "a=1\x002", now).is_none());
+        let ip_site = Url::parse("http://127.0.0.1/").expect("url");
+        assert!(jar.store_set_cookie(&ip_site, "a=1; Domain=127.0.0.1", now).is_none());
+        assert!(jar.store_set_cookie(&ip_site, "hostonly=1", now).is_some());
+        assert!(!jar.is_empty());
     }
 }

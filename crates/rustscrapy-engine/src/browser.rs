@@ -31,15 +31,23 @@ pub trait BrowserRenderer: Send + Sync + std::fmt::Debug {
 #[derive(Debug, Clone)]
 pub struct CdpRenderer {
     endpoint: String,
+    allow_remote_endpoint: bool,
 }
 
 #[cfg(feature = "browser")]
 impl CdpRenderer {
-    /// Creates a renderer pointing at a CDP WebSocket URL (e.g. `ws://127.0.0.1:9222/devtools/page/<id>`).
+    /// Creates a renderer pointing at a loopback CDP WebSocket URL (e.g. `ws://127.0.0.1:9222/devtools/page/<id>`).
     pub fn new(endpoint: impl Into<String>) -> Self {
         Self {
             endpoint: endpoint.into(),
+            allow_remote_endpoint: false,
         }
+    }
+
+    /// Explicitly permits connecting to a non-loopback `ws://` / `wss://` CDP endpoint.
+    pub fn with_allow_remote_endpoint(mut self, allow: bool) -> Self {
+        self.allow_remote_endpoint = allow;
+        self
     }
 
     /// Captures a PNG screenshot of `url` as raw bytes via `Page.captureScreenshot`.
@@ -53,7 +61,9 @@ impl CdpRenderer {
         use futures_util::SinkExt;
         use tokio_tungstenite::tungstenite::Message;
 
+        validate_cdp_endpoint(&self.endpoint, self.allow_remote_endpoint)?;
         security.validate_url(&request.url)?;
+        crate::downloader::validate_target_dns(security, &request.url).await?;
         crate::downloader::ensure_rustls_provider();
 
         let (mut ws, _) = tokio::time::timeout(timeout, tokio_tungstenite::connect_async(&self.endpoint))
@@ -84,10 +94,52 @@ impl CdpRenderer {
             .pointer("/result/data")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| EngineError::Browser("CDP screenshot returned no data".to_string()))?;
-        base64::engine::general_purpose::STANDARD
+        let max_b64 = security.max_response_bytes.saturating_mul(4) / 3 + 4;
+        if b64.len() > max_b64 {
+            return Err(EngineError::Core(rustscrapy_core::RustScrapyError::LimitExceeded {
+                resource: "cdp_screenshot_bytes",
+                actual: b64.len(),
+                max: security.max_response_bytes,
+            }));
+        }
+        let decoded = base64::engine::general_purpose::STANDARD
             .decode(b64)
-            .map_err(|err| EngineError::Browser(format!("invalid base64 screenshot: {err}")))
+            .map_err(|err| EngineError::Browser(format!("invalid base64 screenshot: {err}")))?;
+        if decoded.len() > security.max_response_bytes {
+            return Err(EngineError::Core(rustscrapy_core::RustScrapyError::LimitExceeded {
+                resource: "cdp_screenshot_bytes",
+                actual: decoded.len(),
+                max: security.max_response_bytes,
+            }));
+        }
+        Ok(decoded)
     }
+}
+
+#[cfg(feature = "browser")]
+pub(crate) fn validate_cdp_endpoint(endpoint: &str, allow_remote: bool) -> Result<url::Url> {
+    let parsed =
+        url::Url::parse(endpoint).map_err(|err| EngineError::Browser(format!("invalid CDP endpoint URL: {err}")))?;
+    if !matches!(parsed.scheme(), "ws" | "wss") {
+        return Err(EngineError::Browser(format!(
+            "CDP endpoint scheme '{}' must be ws or wss",
+            parsed.scheme()
+        )));
+    }
+    if !allow_remote {
+        let is_loopback = match parsed.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            Some(url::Host::Domain(d)) => d.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
+            None => false,
+        };
+        if !is_loopback {
+            return Err(EngineError::Browser(
+                "CDP endpoint must be loopback unless remote endpoints are explicitly enabled".to_string(),
+            ));
+        }
+    }
+    Ok(parsed)
 }
 
 #[cfg(feature = "browser")]
@@ -103,7 +155,9 @@ impl BrowserRenderer for CdpRenderer {
             use futures_util::SinkExt;
             use tokio_tungstenite::tungstenite::Message;
 
+            validate_cdp_endpoint(&self.endpoint, self.allow_remote_endpoint)?;
             security.validate_url(&request.url)?;
+            crate::downloader::validate_target_dns(security, &request.url).await?;
             crate::downloader::ensure_rustls_provider();
 
             let (mut ws, _) = tokio::time::timeout(timeout, tokio_tungstenite::connect_async(&self.endpoint))
@@ -197,6 +251,13 @@ impl BrowserRenderer for CdpRenderer {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("")
                 .to_string();
+            if html.len() > security.max_response_bytes {
+                return Err(EngineError::Core(rustscrapy_core::RustScrapyError::LimitExceeded {
+                    resource: "cdp_outer_html_bytes",
+                    actual: html.len(),
+                    max: security.max_response_bytes,
+                }));
+            }
 
             // Pull cookies back from the browser session.
             let get_cookies = serde_json::json!({
@@ -212,22 +273,46 @@ impl BrowserRenderer for CdpRenderer {
                 .pointer("/result/cookies")
                 .and_then(serde_json::Value::as_array)
             {
+                let req_host = rustscrapy_core::url_util::domain_of(&request.url).unwrap_or_default();
                 for c in arr {
                     if let (Some(name), Some(val)) = (
                         c.get("name").and_then(serde_json::Value::as_str),
                         c.get("value").and_then(serde_json::Value::as_str),
                     ) {
-                        let domain = c
-                            .get("domain")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or_else(|| request.url.host_str().unwrap_or(""));
+                        if !rustscrapy_core::cookies::is_valid_cookie_name_value(name, val) {
+                            continue;
+                        }
+                        let raw_domain = c.get("domain").and_then(serde_json::Value::as_str).unwrap_or("");
+                        let (domain, host_only) = if raw_domain.is_empty() {
+                            (req_host.clone(), true)
+                        } else if raw_domain.starts_with('.') {
+                            if !rustscrapy_core::cookies::is_valid_cookie_domain(&req_host, raw_domain) {
+                                continue;
+                            }
+                            (
+                                raw_domain
+                                    .trim_start_matches('.')
+                                    .trim_end_matches('.')
+                                    .to_ascii_lowercase(),
+                                false,
+                            )
+                        } else {
+                            let cleaned = raw_domain.trim_end_matches('.').to_ascii_lowercase();
+                            if cleaned != req_host {
+                                continue;
+                            }
+                            (cleaned, true)
+                        };
                         let path = c.get("path").and_then(serde_json::Value::as_str).unwrap_or("/");
+                        if !path.starts_with('/') {
+                            continue;
+                        }
                         cookie_jar.insert_cookie(
                             rustscrapy_core::Cookie {
                                 name: name.to_string(),
                                 value: val.to_string(),
-                                domain: domain.trim_start_matches('.').to_ascii_lowercase(),
-                                host_only: false,
+                                domain,
+                                host_only,
                                 path: path.to_string(),
                                 secure: c.get("secure").and_then(serde_json::Value::as_bool).unwrap_or(false),
                                 http_only: c.get("httpOnly").and_then(serde_json::Value::as_bool).unwrap_or(false),
@@ -288,5 +373,20 @@ where
             }
             return Ok(json);
         }
+    }
+}
+
+#[cfg(all(test, feature = "browser"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cdp_endpoint_validation_enforces_ws_and_loopback() {
+        assert!(validate_cdp_endpoint("ws://127.0.0.1:9222/devtools/page/1", false).is_ok());
+        assert!(validate_cdp_endpoint("wss://localhost:9222/devtools", false).is_ok());
+        assert!(validate_cdp_endpoint("ws://[::1]:9222/devtools", false).is_ok());
+        assert!(validate_cdp_endpoint("http://127.0.0.1:9222/devtools", false).is_err());
+        assert!(validate_cdp_endpoint("ws://example.com:9222/devtools", false).is_err());
+        assert!(validate_cdp_endpoint("wss://example.com:9222/devtools", true).is_ok());
     }
 }

@@ -102,6 +102,8 @@ jobs:
 
       - name: Build Release Binary (Linux)
         if: matrix.target != 'x86_64-pc-windows-msvc'
+        env:
+          RUSTFLAGS: -C link-arg=-Wl,-z,relro,-z,now
         run: cargo build --release --locked --target ${{ matrix.target }} -p rustscrapy-cli
 
       - name: Verify Built Binary (Windows)

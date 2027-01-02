@@ -112,4 +112,45 @@ proptest! {
         let _ = rustscrapy_core::extract_readable(&html, None);
         let _ = rustscrapy_core::extract_metadata(&html, None);
     }
+
+    #[test]
+    fn sanitize_for_terminal_never_emits_c0_c1_or_bidi(raw in ".*", max_chars in 0usize..128) {
+        let clean = rustscrapy_core::sanitize_for_terminal(&raw, max_chars);
+        prop_assert!(clean.chars().count() <= max_chars);
+        for ch in clean.chars() {
+            let cp = ch as u32;
+            prop_assert!(cp > 0x1F && cp != 0x7F);
+            prop_assert!(!(0x80..=0x9F).contains(&cp));
+            prop_assert!(!(0x202A..=0x202E).contains(&cp));
+            prop_assert!(!(0x2066..=0x2069).contains(&cp));
+            prop_assert!(!matches!(cp, 0x200E | 0x200F | 0x061C));
+        }
+    }
+
+    #[test]
+    fn json_schema_validator_never_panics_on_arbitrary_pattern(pattern in ".*", input in ".*") {
+        let schema = serde_json::json!({
+            "type": "string",
+            "pattern": pattern,
+        });
+        let _ = rustscrapy_core::validate_json_schema(&schema, &serde_json::Value::String(input));
+    }
+
+    #[test]
+    fn selector_multibyte_boundary_never_panics(prefix_len in 240usize..270, tail in "[a-z ]{0,32}") {
+        let html = format!("{}é<p>{tail}</p>", "a".repeat(prefix_len));
+        let sel = Selector::from_html(html);
+        let _ = sel.css("p::text");
+    }
+
+    #[test]
+    fn ipv6_transition_addresses_blocked_for_private_v4(b in 0u8..=255, c in 0u8..=255) {
+        let policy = SecurityPolicy::default();
+        let nat64 = Url::parse(&format!("http://[64:ff9b::10.{b}.{c}.1]/")).expect("url");
+        prop_assert!(policy.validate_url(&nat64).is_err());
+        let v4_compat = Url::parse(&format!("http://[::127.{b}.{c}.1]/")).expect("url");
+        prop_assert!(policy.validate_url(&v4_compat).is_err());
+        let six_to_four = Url::parse(&format!("http://[2002:7f{b:02x}:{c:02x}01::]/")).expect("url");
+        prop_assert!(policy.validate_url(&six_to_four).is_err());
+    }
 }
