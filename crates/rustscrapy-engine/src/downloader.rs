@@ -135,28 +135,35 @@ impl HttpDownloader {
 
     /// Executes `request` with SSRF checks, manual redirect following, and bounded body reading.
     pub async fn fetch(&self, request: &Request) -> Result<Response> {
-        self.fetch_inner(request, self.security.max_response_bytes, &self.allowed_domains)
+        self.fetch_inner(request, self.security.max_response_bytes, &self.allowed_domains, &[])
             .await
     }
 
     /// Executes `request` with an explicit response byte limit (capped by `security.max_response_bytes`).
     pub async fn fetch_bounded(&self, request: &Request, max_bytes: usize) -> Result<Response> {
         let effective_max = max_bytes.min(self.security.max_response_bytes);
-        self.fetch_inner(request, effective_max, &self.allowed_domains).await
-    }
-
-    /// Executes `request` enforcing an extra per-spider `allowed_domains` list on redirect hops.
-    pub async fn fetch_with_allowed_domains(&self, request: &Request, allowed_domains: &[String]) -> Result<Response> {
-        let effective = if !allowed_domains.is_empty() {
-            allowed_domains
-        } else {
-            self.allowed_domains.as_slice()
-        };
-        self.fetch_inner(request, self.security.max_response_bytes, effective)
+        self.fetch_inner(request, effective_max, &self.allowed_domains, &[])
             .await
     }
 
-    async fn fetch_inner(&self, request: &Request, max_bytes: usize, allowed_domains: &[String]) -> Result<Response> {
+    /// Executes `request` enforcing the intersection of downloader-level and per-spider `allowed_domains` on redirect hops.
+    pub async fn fetch_with_allowed_domains(&self, request: &Request, allowed_domains: &[String]) -> Result<Response> {
+        self.fetch_inner(
+            request,
+            self.security.max_response_bytes,
+            &self.allowed_domains,
+            allowed_domains,
+        )
+        .await
+    }
+
+    async fn fetch_inner(
+        &self,
+        request: &Request,
+        max_bytes: usize,
+        downloader_allowed: &[String],
+        spider_allowed: &[String],
+    ) -> Result<Response> {
         let started = Instant::now();
         let mut current_url = request.url.clone();
         let mut current_method = request.method;
@@ -222,7 +229,7 @@ impl HttpDownloader {
                     url: current_url.to_string(),
                     reason: format!("invalid redirect location '{location}'"),
                 })?;
-                if !allowed_domains.is_empty() && !is_domain_allowed(&next_url, allowed_domains) {
+                if !is_redirect_target_allowed(&next_url, downloader_allowed, spider_allowed) {
                     return Err(EngineError::Redirect {
                         url: next_url.to_string(),
                         reason: "redirect target outside allowed_domains".to_string(),
@@ -410,6 +417,13 @@ async fn read_bounded_body(resp: reqwest::Response, max_bytes: usize, url: &Url)
     Ok(out)
 }
 
+/// Returns `true` when `next_url` satisfies every non-empty domain allowlist (intersection).
+fn is_redirect_target_allowed(next_url: &Url, downloader_allowed: &[String], spider_allowed: &[String]) -> bool {
+    let ok_downloader = downloader_allowed.is_empty() || is_domain_allowed(next_url, downloader_allowed);
+    let ok_spider = spider_allowed.is_empty() || is_domain_allowed(next_url, spider_allowed);
+    ok_downloader && ok_spider
+}
+
 /// Helper converting an `Arc<HttpDownloader>` target to clean trait usage.
 #[allow(dead_code)]
 fn _assert_send_sync() {
@@ -467,5 +481,21 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn redirect_domain_allowlists_intersect_when_both_non_empty() {
+        let a = Url::parse("https://a.example.com/page").expect("url");
+        let b = Url::parse("https://b.example.com/page").expect("url");
+        let c = Url::parse("https://c.example.org/page").expect("url");
+        let dl = vec!["a.example.com".to_string(), "b.example.com".to_string()];
+        let sp = vec!["b.example.com".to_string(), "c.example.org".to_string()];
+
+        assert!(!is_redirect_target_allowed(&a, &dl, &sp));
+        assert!(is_redirect_target_allowed(&b, &dl, &sp));
+        assert!(!is_redirect_target_allowed(&c, &dl, &sp));
+        assert!(is_redirect_target_allowed(&a, &dl, &[]));
+        assert!(is_redirect_target_allowed(&c, &[], &sp));
+        assert!(is_redirect_target_allowed(&c, &[], &[]));
     }
 }

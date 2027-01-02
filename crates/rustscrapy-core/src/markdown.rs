@@ -420,30 +420,45 @@ impl<'a> MdCtx<'a> {
     }
 
     fn render_table(&mut self, table: NodeRef<'_, Node>) {
-        let mut rows: Vec<Vec<String>> = Vec::new();
-        for desc in table.descendants() {
-            if desc.value().as_element().is_some_and(|e| e.name() == "tr") {
-                let mut cells = Vec::new();
-                for child in desc.children() {
-                    if child
-                        .value()
-                        .as_element()
-                        .is_some_and(|e| matches!(e.name(), "th" | "td"))
-                    {
-                        let mut inner = MdCtx {
-                            base_url: self.base_url,
-                            strip_boilerplate: false,
-                            depth: self.depth + 1,
-                            out: String::new(),
-                        };
-                        inner.render_children(child);
-                        let cleaned = inner.out.trim().replace('|', "\\|").replace('\n', " ");
-                        cells.push(cleaned);
+        let mut tr_nodes: Vec<NodeRef<'_, Node>> = Vec::new();
+        for child in table.children() {
+            let Some(el) = child.value().as_element() else {
+                continue;
+            };
+            match el.name() {
+                "tr" => tr_nodes.push(child),
+                "thead" | "tbody" | "tfoot" => {
+                    for section_child in child.children() {
+                        if section_child.value().as_element().is_some_and(|e| e.name() == "tr") {
+                            tr_nodes.push(section_child);
+                        }
                     }
                 }
-                if !cells.is_empty() {
-                    rows.push(cells);
+                _ => {}
+            }
+        }
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        for tr in tr_nodes {
+            let mut cells = Vec::new();
+            for child in tr.children() {
+                if child
+                    .value()
+                    .as_element()
+                    .is_some_and(|e| matches!(e.name(), "th" | "td"))
+                {
+                    let mut inner = MdCtx {
+                        base_url: self.base_url,
+                        strip_boilerplate: false,
+                        depth: self.depth + 1,
+                        out: String::new(),
+                    };
+                    inner.render_children(child);
+                    let cleaned = inner.out.trim().replace('|', "\\|").replace('\n', " ");
+                    cells.push(cleaned);
                 }
+            }
+            if !cells.is_empty() {
+                rows.push(cells);
             }
         }
         let Some(header) = rows.first() else {
@@ -648,5 +663,20 @@ mod tests {
         assert!(!md.to_ascii_lowercase().contains("javascript:"));
         assert!(!md.to_ascii_lowercase().contains("data:text/html"));
         assert!(md.contains("[ok](https://example.com/a%28b%29)"));
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "upstream servo_arc-0.5.0 / tendril-0.5.1 Tree Borrows / int-to-ptr limitation inside scraper/html5ever"
+    )]
+    fn nested_tables_do_not_exponentially_retraverse() {
+        let depth = 30;
+        let open = "<table><tbody><tr><td>".repeat(depth);
+        let close = "</td></tr></tbody></table>".repeat(depth);
+        let html = format!("<html><body>{open}leaf{close}</body></html>");
+        let md = html_to_markdown(&html, None, true);
+        assert!(md.contains("leaf"));
+        assert!(md.len() < 4096, "expected linear output size, got {} bytes", md.len());
     }
 }
