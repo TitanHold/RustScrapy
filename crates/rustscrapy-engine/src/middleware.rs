@@ -184,7 +184,10 @@ impl RobotsTxtMiddleware {
                     .await
                 {
                     Ok(resp) if resp.is_success() => (RobotsTxt::parse(resp.text()), true),
-                    Ok(resp) if (400..500).contains(&resp.status) => (RobotsTxt::allow_all(), true),
+                    // Treat 429 Too Many Requests as transient (like 5xx) so temporary rate limits do not cache allow_all().
+                    Ok(resp) if (400..500).contains(&resp.status) && resp.status != 429 => {
+                        (RobotsTxt::allow_all(), true)
+                    }
                     _ => (RobotsTxt::allow_all(), false),
                 }
             }
@@ -988,5 +991,64 @@ impl SpiderMiddleware for UrlLengthMiddleware {
                 SpiderOutput::Item(_) => true,
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustscrapy_core::{SecurityPolicy, Settings};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn robots_txt_429_is_not_cached_permanently() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+        let addr = listener.local_addr().expect("local_addr");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+
+        let srv = tokio::spawn(async move {
+            for idx in 0..2 {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let resp = if idx == 0 {
+                    "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 32\r\nConnection: close\r\n\r\nUser-agent: *\nDisallow: /secret\n"
+                };
+                sock.write_all(resp.as_bytes()).await.expect("write");
+            }
+        });
+
+        let security = SecurityPolicy {
+            allow_private_ips: true,
+            allow_http: true,
+            ..SecurityPolicy::default()
+        };
+        let downloader = Arc::new(HttpDownloader::new(security, Duration::from_secs(5), false).expect("downloader"));
+        let mw = RobotsTxtMiddleware::new(downloader);
+        let settings = Settings {
+            robotstxt_obey: true,
+            ..Settings::default()
+        };
+        let ctx = CrawlContext::new(settings);
+
+        let url = format!("http://{addr}/secret");
+        let mut req1 = Request::get(&url).expect("req1");
+        let act1 = mw.process_request(&mut req1, &ctx).await.expect("act1");
+        assert!(matches!(act1, MiddlewareAction::Continue));
+
+        let mut req2 = Request::get(&url).expect("req2");
+        let act2 = mw.process_request(&mut req2, &ctx).await.expect("act2");
+        assert!(
+            matches!(act2, MiddlewareAction::Drop(_)),
+            "expected second request to refetch robots.txt after 429 and drop /secret, got {act2:?}"
+        );
+
+        srv.await.expect("server task");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
 }

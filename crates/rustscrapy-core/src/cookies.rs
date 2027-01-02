@@ -96,11 +96,35 @@ pub struct CookieJar {
     cookies: Vec<Cookie>,
 }
 
-/// Validates that a cookie name and value contain no C0 control characters, CR/LF, or DEL.
+/// Validates that a cookie name is an RFC 6265 token and that the value contains
+/// no C0 control characters, CR/LF, DEL, or `;` delimiters.
 pub fn is_valid_cookie_name_value(name: &str, value: &str) -> bool {
     !name.is_empty()
-        && name.bytes().all(|b| (0x20..=0x7E).contains(&b))
-        && value.bytes().all(|b| b >= 0x20 && b != 0x7F)
+        && name.bytes().all(is_rfc6265_token_byte)
+        && value.bytes().all(|b| b >= 0x20 && b != 0x7F && b != b';')
+}
+
+fn is_rfc6265_token_byte(b: u8) -> bool {
+    (0x21..=0x7E).contains(&b)
+        && !matches!(
+            b,
+            b'(' | b')'
+                | b'<'
+                | b'>'
+                | b'@'
+                | b','
+                | b';'
+                | b':'
+                | b'\\'
+                | b'"'
+                | b'/'
+                | b'['
+                | b']'
+                | b'?'
+                | b'='
+                | b'{'
+                | b'}'
+        )
 }
 
 /// Validates a cookie `Domain=` attribute against `host` per RFC 6265 while blocking
@@ -444,5 +468,21 @@ mod tests {
         assert!(jar.store_set_cookie(&ip_site, "a=1; Domain=127.0.0.1", now).is_none());
         assert!(jar.store_set_cookie(&ip_site, "hostonly=1", now).is_some());
         assert!(!jar.is_empty());
+    }
+
+    #[test]
+    fn cookie_name_and_value_enforce_rfc6265_tokens_and_semicolon_ban() {
+        assert!(is_valid_cookie_name_value("sid_1.0-alpha", "abc=123"));
+        for bad_name in [
+            "", "a b", "a\tb", "a;b", "a=b", "a(b", "a)b", "a<b", "a>b", "a@b", "a,b", "a:b", "a\\b", "a\"b", "a/b",
+            "a[b", "a]b", "a?b", "a{b", "a}b",
+        ] {
+            assert!(
+                !is_valid_cookie_name_value(bad_name, "ok"),
+                "expected cookie name {bad_name:?} to be rejected"
+            );
+        }
+        assert!(!is_valid_cookie_name_value("sid", "abc; injected=1"));
+        assert!(!is_valid_cookie_name_value("sid", "abc\r\nX-Test: 1"));
     }
 }
